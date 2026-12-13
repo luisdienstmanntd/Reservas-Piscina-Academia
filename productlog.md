@@ -49,6 +49,22 @@ Copie o bloco abaixo para o início da seção **Histórico**, mantendo as entra
 
 ## Histórico
 
+### 2026-12-13 — Proteção contra snapshot anterior no cutover (H2.1V.1)
+
+- **Status:** candidata local corrigida e aprovada no ambiente descartável ensaiado. Aguardando validação completa do Supabase e autorização de publicação.
+- **Causa e decisão:** snapshots anteriores podiam escrever contra uma coordenação que nascia vazia. A candidata pré-carrega as chaves ocupadas sob os locks de instalação, sem modificar as reservas, os bloqueios ou os eventos.
+- **Evidência:** seis casos anteriores reproduzidos em RED. Após a pré-carga, 180 repetições dos seis casos rejeitadas por serialização; 17 verificações de cutover e demais gates aprovados. [Matriz, hashes e avaliação de custo](docs/homologacao/RESERVATION_SLOT_INTERLOCK.md)
+
+
+### 2026-12-13 — Integridade entre bloqueio e reserva (H2.1)
+
+- **Status:** implementado e validado em ambiente descartável. Aguardando revisão independente e autorização de publicação.
+- **Pedido e causa:** bloquear, criar reserva ou trocar horário observava tabelas diferentes antes do commit. A auditoria reproduziu coexistência indevida em C04/C05.
+- **Decisão:** sincronizar no banco por instalação, data e início do horário. Preservar horários, limite diário, histórico e ausência de prioridade entre recepção e hóspede. Se houver conflito legado, interromper a migration e obter decisão da operação para conciliar o caso.
+- **Validação:** 0/200 estados incompatíveis em cada cenário, 100 por direção. Os 7 testes de retenção passaram com fixtures explícitas e asserções preservadas. Detalhes, riscos e rollback na [nota técnica](docs/homologacao/RESERVATION_SLOT_INTERLOCK.md).
+
+
+
 ### 2026-11-12 — Nome e WhatsApp do hóspede ficam gravados na estadia até o check-out
 
 - **Status:** Concluído (PR em rascunho). **Depende de uma migration** (`20261112145112_stay_guest_contact.sql`), já aplicada em produção com autorização do responsável (3 colunas novas, job `clear_stay_guest_contact` agendado, 24 estadias e 34 reservas intactas).
