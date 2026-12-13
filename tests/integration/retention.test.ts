@@ -41,18 +41,19 @@ const base = {
   reservation_date: FIXTURE_DATE,
   guest_whatsapp: "+5511999990001",
   created_by: "guest",
+  anonymized: false,
 };
 
 async function seed(db: SupabaseClient) {
   const rows = [
     // A: ativa, check-out = dia da reserva
-    { ...base, slot_start: "15:00:00", apartment_number: "101", guest_name: "ANA SOUZA", notes: "ESPUMANTE", guest_checkout_date: FIXTURE_DATE },
+    { ...base, status: "active", slot_start: "15:00:00", apartment_number: "101", guest_name: "ANA SOUZA", notes: "ESPUMANTE", guest_checkout_date: FIXTURE_DATE },
     // B: cancelada (o histórico fica; o WhatsApp também vence)
     { ...base, slot_start: "16:00:00", apartment_number: "102", guest_name: "CARLOS LIMA", notes: "SEM GLÚTEN", guest_checkout_date: FIXTURE_DATE, status: "cancelled", cancelled_at: "2999-03-01T10:00:00Z", cancelled_by: "reception" },
     // C: check-out 9 dias depois: o marco é o check-out
-    { ...base, slot_start: "17:00:00", apartment_number: "103", guest_name: "BEATRIZ", notes: null, guest_checkout_date: "2999-03-10" },
+    { ...base, status: "active", slot_start: "17:00:00", apartment_number: "103", guest_name: "BEATRIZ", notes: null, guest_checkout_date: "2999-03-10" },
     // D: já anonimizada pelo job antigo: não é tocada
-    { ...base, slot_start: "18:00:00", apartment_number: "104", guest_name: null, notes: null, guest_whatsapp: null, anonymized: true, guest_checkout_date: FIXTURE_DATE },
+    { ...base, status: "active", slot_start: "18:00:00", apartment_number: "104", guest_name: null, notes: null, guest_whatsapp: null, anonymized: true, guest_checkout_date: FIXTURE_DATE },
   ];
   const { error } = await db.from("reservations").insert(rows);
   if (error) throw error;

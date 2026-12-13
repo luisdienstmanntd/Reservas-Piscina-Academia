@@ -64,6 +64,11 @@ function isPostgresUniqueViolation(err: unknown): boolean {
   return o?.code === "23505" || String(o?.message ?? "").includes("23505");
 }
 
+function isSlotInterlockConflict(err: unknown, detail: string): boolean {
+  const error = err as { code?: string; details?: string };
+  return error?.code === "P0001" && error.details === detail;
+}
+
 function uniqueViolationKind(err: unknown): "slot" | "apartment" | "unknown" {
   const text = `${(err as { message?: string })?.message ?? ""} ${(err as { details?: string })?.details ?? ""}`;
   if (text.includes("reservations_facility_date_slot_unique")) return "slot";
@@ -590,6 +595,9 @@ export async function createGuestReservation(input: {
 
     return { ok: true, data: { id: data.id as string } };
   } catch (e) {
+    if (isSlotInterlockConflict(e, "reservations_slot_blocked")) {
+      return { ok: false, error: SLOT_BLOCKED_MESSAGE, code: "conflict" };
+    }
     if (isPostgresUniqueViolation(e)) {
       const kind = uniqueViolationKind(e);
       if (kind === "slot") {
@@ -746,6 +754,9 @@ export async function changeGuestReservation(input: {
     return { ok: true, data: { id: String(updated[0].id) } };
   } catch (e) {
     // O UPDATE só muda o horário: a única unicidade que pode quebrar é a do horário.
+    if (isSlotInterlockConflict(e, "reservations_slot_blocked")) {
+      return { ok: false, error: SLOT_BLOCKED_MESSAGE, code: "conflict" };
+    }
     if (isPostgresUniqueViolation(e)) {
       return {
         ok: false,
@@ -860,6 +871,9 @@ export async function createReceptionReservation(input: {
 
     return { ok: true, data: { id: data.id as string } };
   } catch (e) {
+    if (isSlotInterlockConflict(e, "reservations_slot_blocked")) {
+      return { ok: false, error: SLOT_BLOCKED_MESSAGE, code: "conflict" };
+    }
     if (isPostgresUniqueViolation(e)) {
       const kind = uniqueViolationKind(e);
       if (kind === "slot") {
@@ -1137,6 +1151,8 @@ export async function setSlotBlocked(input: {
     return { ok: false, error: supabaseConfigErrorMessage(), code: "validation" };
   }
 
+  const occupiedMessage = "Este horário tem reserva. Cancele a reserva antes de bloquear.";
+
   try {
     if (!input.blocked) {
       const { error } = await supabase
@@ -1162,7 +1178,7 @@ export async function setSlotBlocked(input: {
     if (taken) {
       return {
         ok: false,
-        error: "Este horário tem reserva. Cancele a reserva antes de bloquear.",
+        error: occupiedMessage,
         code: "conflict",
       };
     }
@@ -1172,6 +1188,9 @@ export async function setSlotBlocked(input: {
       block_date: date.data,
       slot_start: slot,
     });
+    if (isSlotInterlockConflict(error, "slot_blocks_slot_occupied")) {
+      return { ok: false, error: occupiedMessage, code: "conflict" };
+    }
     // Já bloqueado (duplo clique / outra aba): o resultado desejado já vale.
     if (error && !isPostgresUniqueViolation(error)) throw error;
     return { ok: true };
