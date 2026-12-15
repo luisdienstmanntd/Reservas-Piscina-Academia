@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import Image from "next/image";
@@ -640,6 +640,15 @@ export function ReceptionDashboard({ initialAuthed }: Props) {
   useEffect(() => {
     setAuthed(initialAuthed);
   }, [initialAuthed]);
+  const gridMountedRef = useRef(true);
+  const gridRequestRef = useRef(0);
+  useEffect(() => {
+    gridMountedRef.current = true;
+    return () => {
+      gridMountedRef.current = false;
+      gridRequestRef.current += 1;
+    };
+  }, []);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
@@ -654,6 +663,10 @@ export function ReceptionDashboard({ initialAuthed }: Props) {
   );
 
   const [dateStr, setDateStr] = useState(todayStr);
+  const gridSelectionRef = useRef({ facility, dateStr });
+  useLayoutEffect(() => {
+    gridSelectionRef.current = { facility, dateStr };
+  }, [facility, dateStr]);
   const [rows, setRows] = useState<ReservationRow[]>([]);
   /** Canceladas do dia (só vêm em datas anteriores a hoje). */
   const [cancelledRows, setCancelledRows] = useState<ReservationRow[]>([]);
@@ -809,10 +822,18 @@ export function ReceptionDashboard({ initialAuthed }: Props) {
       options?: { silent?: boolean }
     ) => {
       const ymd = dateOverride ?? dateStr;
+      const requestId = ++gridRequestRef.current;
+      const requestFacility = facility;
       const silent = options?.silent ?? false;
       if (!silent) setLoading(true);
       try {
         const r = await getReservationsForDate(ymd, facility);
+        if (
+          !gridMountedRef.current ||
+          requestId !== gridRequestRef.current ||
+          requestFacility !== gridSelectionRef.current.facility ||
+          ymd !== gridSelectionRef.current.dateStr
+        ) return;
         if (!r.ok) {
           if (r.unauthorized) {
             setAuthed(false);
@@ -827,9 +848,13 @@ export function ReceptionDashboard({ initialAuthed }: Props) {
         setBlockedSlots(new Set(r.blocked.map((x) => normalizeSlotStart(x))));
         setRowsKey(`${ymd}|${facility}`);
       } catch {
-        if (!silent) toast.error("Falha de rede ao carregar reservas.");
+        if (gridMountedRef.current && requestId === gridRequestRef.current && !silent) {
+          toast.error("Falha de rede ao carregar reservas.");
+        }
       } finally {
-        if (!silent) setLoading(false);
+        if (gridMountedRef.current && requestId === gridRequestRef.current && !silent) {
+          setLoading(false);
+        }
       }
     },
     [dateStr, facility]

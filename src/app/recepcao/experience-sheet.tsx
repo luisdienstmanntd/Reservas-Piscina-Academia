@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { CalendarDays, Settings, Trash2 } from "lucide-react";
 
-import { deleteExperience, deleteExperienceBooking, editCinemaSession, loadExperience, moveExperience, editExperienceDetails, saveExperienceBooking, savePizzaCapacity, saveWineCapacity, setupExperience } from "@/app/actions/experiences";
+import { reopenExperience, loadExperienceHistory, deleteExperience, deleteExperienceBooking, editCinemaSession, loadExperience, moveExperience, editExperienceDetails, saveExperienceBooking, savePizzaCapacity, saveWineCapacity, setupExperience } from "@/app/actions/experiences";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -18,6 +18,7 @@ import { PHONE_HINT, formatPhoneDisplay } from "@/lib/phone";
 import { PIZZA_DEFAULT_CAPACITY, PIZZA_MAX_ROWS, PIZZA_DEFAULT_PRICE_CENTS, WINE_DEFAULT_CAPACITY, formatPizzaPrice, experiences, type Experience, type ExperienceBooking } from "@/lib/experiences";
 
 import { ReservationDateDialog } from "./reservation-date-dialog";
+import { projectOccupancy } from "./experience-capacity";
 
 type Sheet = Extract<Awaited<ReturnType<typeof loadExperience>>, { ok: true }>;
 const defaultStartTime = { cinema: "19:30", wine: "18:00", pizza: "20:00" };
@@ -36,8 +37,10 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
   const [line, setLine] = useState<number>();
   const [dateOpen, setDateOpen] = useState(false);
   const [capacityOpen, setCapacityOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<{ session: { title: string; start_time: string; cancelled_at: string } | null; bookings: (ExperienceBooking & { cancelled_at: string })[]; events: { id: string; event: string; occurred_at: string; previous_state: unknown; next_state: unknown }[] }>();
   const [pendingBooking, setPendingBooking] = useState<{ day: string; line: number }>();
-  const [overCapacityLine, setOverCapacityLine] = useState<number>();
+  const [draftQuantity, setDraftQuantity] = useState<{ day: string; line: number; quantity: number }>();
   const [removing, setRemoving] = useState<ExperienceBooking>();
   const [deletingSheet, setDeletingSheet] = useState(false);
   const [customer, setCustomer] = useState<ExperienceBooking["customer"]>("guest");
@@ -57,7 +60,7 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
         return;
       }
       setSheet(result);
-      setShowSetup(!result.session);
+      setShowSetup(!result.session && !result.dayCancelled && !(experience === "pizza" && result.bookings.length > 0));
     }).catch(() => {
       if (active) setLoadError("Não foi possível carregar a planilha.");
     });
@@ -87,11 +90,13 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
         const details = {
           title: isPizza ? definition.label : fields.get("title"),
           start_time: fields.get("time"),
+          ...(experience === "cinema" && { capacity: Number(fields.get("cinemaCapacity")) }),
         };
         if (experience === "cinema" && sheet?.session) {
           const result = await editCinemaSession(key, details, {
             title: sheet.session.title,
             start_time: sheet.session.start_time.slice(0, 5),
+            capacity: sheet.session.capacity ?? 5,
           });
           if (!result.ok) {
             setError(result.error);
@@ -116,7 +121,7 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
         customer,
         apartment: fields.get("apartment") ?? undefined,
         name: fields.get("name"),
-        pax: experience === "wine" ? Number(fields.get("pax")) : undefined,
+        pax: experience === "wine" || experience === "cinema" ? Number(fields.get("pax")) : undefined,
         adults: experience === "pizza" ? Number(fields.get("adults")) : undefined,
         children: experience === "pizza" ? Number(fields.get("children")) : undefined,
         notes: fields.get("notes") ?? undefined,
@@ -140,6 +145,13 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
         bookings: [...previous.bookings.filter((booking) => booking.line !== line), result.booking],
       });
       setLine(undefined);
+      try {
+        const refreshed = await loadExperience({ experience, day });
+        if (refreshed.ok) { setSheet(refreshed); setLoadError(""); }
+        else setLoadError("Reserva salva, mas não foi possível atualizar a ocupação. Recarregue a planilha.");
+      } catch {
+        setLoadError("Reserva salva, mas não foi possível atualizar a ocupação. Recarregue a planilha.");
+      }
     } catch {
       setError("Não foi possível salvar. Tente novamente.");
     } finally {
@@ -189,7 +201,7 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
         setError(result.error);
         return;
       }
-      setSheet((previous) => previous && { ...previous, capacity: result.capacity });
+      setSheet((previous) => previous && { ...previous, capacity: result.capacity, capacityStatus: "configured", capacityError: undefined });
       if ((experience === "wine" || experience === "pizza") &&
           ((experience === "wine" && winery !== sheet?.session?.title) || time !== sheet?.session?.start_time.slice(0, 5))) {
         const renamed = await editExperienceDetails(experience, day, { title: isPizza ? definition.label : winery, start_time: time });
@@ -200,6 +212,11 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
         setSheet((previous) => previous && { ...previous, session: renamed.session });
       }
       setCapacityOpen(false);
+      try {
+        const refreshed = await loadExperience({ experience, day });
+        if (refreshed.ok) setSheet(refreshed);
+        else setLoadError("Capacidade salva, mas a ocupação não pôde ser atualizada. Recarregue a planilha.");
+      } catch { setLoadError("Capacidade salva, mas a ocupação não pôde ser atualizada. Recarregue a planilha."); }
     } catch {
       setError("Não foi possível salvar a capacidade.");
     } finally {
@@ -243,6 +260,11 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
         bookings: previous.bookings.filter((booking) => booking.line !== removing.line),
       });
       setRemoving(undefined);
+      try {
+        const refreshed = await loadExperience({ experience, day });
+        if (refreshed.ok) setSheet(refreshed);
+        else setLoadError("Cancelamento salvo, mas a ocupação não pôde ser atualizada. Recarregue a planilha.");
+      } catch { setLoadError("Cancelamento salvo, mas a ocupação não pôde ser atualizada. Recarregue a planilha."); }
     } catch {
       setError("Não foi possível excluir. Tente novamente.");
     } finally {
@@ -254,7 +276,12 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
   const isWine = experience === "wine";
   const pizzaBookings = isPizza ? sheet?.bookings ?? [] : [];
   const wineBookings = isWine ? sheet?.bookings ?? [] : [];
-  const capacity = sheet?.capacity ?? (isWine ? WINE_DEFAULT_CAPACITY : PIZZA_DEFAULT_CAPACITY);
+  const capacity = sheet?.capacity === null ? null : (sheet?.capacity ?? (isWine ? WINE_DEFAULT_CAPACITY : PIZZA_DEFAULT_CAPACITY));
+  const projected = line !== undefined && (isWine || isPizza)
+    ? projectOccupancy(isWine ? "wine" : "pizza", sheet?.bookings ?? [], line,
+        draftQuantity?.day === day && draftQuantity.line === line ? draftQuantity.quantity
+          : isWine ? current?.pax ?? 1 : (current?.adults ?? 1) + (current?.children ?? 0), capacity)
+    : null;
   const winePax = wineBookings.reduce((total, booking) => total + (booking.pax ?? 0), 0);
   const wineApartments = new Set(wineBookings.flatMap((booking) => booking.customer === "guest" && booking.apartment ? [booking.apartment] : [])).size;
   const wineExternals = wineBookings.filter((booking) => booking.customer === "external").length;
@@ -286,7 +313,7 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
   );
 
   return (
-    <Card className="border-border/80 shadow-sm" hidden={!loadError && (!sheet || !heading)}>
+    <Card className="border-border/80 shadow-sm" hidden={!loadError && (!sheet || (!heading && !sheet.dayCancelled && !isPizza))}>
       <CardHeader>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
           <div className="flex items-center gap-1">
@@ -323,6 +350,14 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
               </Button>
             )}
           </div>
+          <Button type="button" variant="outline" onClick={async () => {
+            setError("");
+            try {
+              const result = await loadExperienceHistory({ experience, day });
+              if (!result.ok) { setLoadError(result.error); return; }
+              setHistory(result); setHistoryOpen(true);
+            } catch { setLoadError("Não foi possível consultar o histórico."); }
+          }}>Histórico</Button>
           {toolbar}
         </div>
         {heading && experience !== "cinema" && (
@@ -342,13 +377,26 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
       </CardHeader>
       <CardContent>
         {loadError && <p role="alert" className="mb-2 text-sm text-destructive">{loadError}</p>}
+        {sheet?.capacity === null && <p role="alert" className="mb-2 text-sm text-destructive">Capacidade indisponível; não foi possível verificar o limite de referência.</p>}
+        {experience === "cinema" && sheet?.session && (sheet.bookings.some((booking) => booking.pax == null)
+          ? <p role="alert">Ocupação desconhecida: regularize as inscrições legadas antes de novas reservas.</p>
+          : <p>Ocupação: {sheet.bookings.reduce((sum, booking) => sum + (booking.pax ?? 0), 0)} de {sheet.session.capacity ?? "?"} pessoas.</p>)}
         {loadError && <Button variant="outline" onClick={reloadSheet}>Tentar novamente</Button>}
         {!loadError && !sheet && <p role="status">Carregando planilha…</p>}
-        {sheet && !heading && (
+        {sheet && !heading && !sheet.dayCancelled && !(isPizza && sheet.bookings.length > 0) && (
           <Button variant="outline" onClick={() => { setError(""); setShowSetup(true); }}>Definir experiência</Button>
         )}
-        {sheet && heading && (
-          <div className="overflow-x-auto">
+        {sheet?.dayCancelled && <div>
+          <p role="status">Dia cancelado. Ao reabrir, novas inscrições serão permitidas; as inscrições canceladas não serão reativadas e o histórico será preservado.</p>
+          {experience !== "cinema" && <Button type="button" disabled={busy} onClick={async () => {
+            setBusy(true); setLoadError("");
+            try { const result = await reopenExperience({ experience, day }); if (!result.ok) setLoadError(result.error); else reloadSheet(); }
+            catch { setLoadError("Não foi possível confirmar a reabertura; atualize a planilha."); }
+            finally { setBusy(false); }
+          }}>Reabrir experiência</Button>}
+        </div>}
+        {sheet && (heading || (isPizza && !sheet.dayCancelled)) && (
+          <div className="relative overflow-x-auto">
             <table className="w-full text-left text-sm" aria-label={definition.label}>
               <thead className="bg-muted/50 text-xs uppercase tracking-wider text-muted-foreground">
                 <tr>
@@ -376,7 +424,7 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
                     setError("");
                     setStale(false);
                     setCustomer(booking?.customer ?? "guest");
-                    if (booking) setLine(row);
+                    if (booking) { setDraftQuantity(undefined); setLine(row); }
                     else setPendingBooking({ day, line: row });
                   }
                   return (
@@ -427,13 +475,15 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
                     <td colSpan={isPizza ? 3 : 5} className="px-3 py-2">
                       <div className="flex flex-wrap gap-x-3 gap-y-1">
                         {isPizza ? <>
-                          <span>{adults + children}/{capacity} lugares</span>
+                          <span>{adults + children}/{capacity ?? "?"} lugares</span>
+                          {capacity !== null && adults + children > capacity && <span>Excedente: {adults + children - capacity}</span>}
                           <span>Aptos: {apartments}</span>
                           <span>Externos: {externals}</span>
                           <span>Adultos: {adults}</span>
                           <span>Crianças: {children}</span>
                         </> : <>
-                          <span>{winePax}/{capacity} lugares</span>
+                          <span>{winePax}/{capacity ?? "?"} lugares</span>
+                          {capacity !== null && winePax > capacity && <span>Excedente: {winePax - capacity}</span>}
                           <span>Aptos: {wineApartments}</span>
                           <span>Externos: {wineExternals}</span>
                           <span>Pax: {winePax}</span>
@@ -460,8 +510,8 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
             const pending = pendingBooking;
             setPendingBooking(undefined);
             if (!pending || pending.day !== day) return;
-            if ((isPizza && adults + children >= capacity) || (isWine && winePax >= capacity)) setOverCapacityLine(pending.line);
-            else setLine(pending.line);
+            setDraftQuantity(undefined);
+            setLine(pending.line);
           }}
         />
 
@@ -502,12 +552,18 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
                 </DialogDescription>
               )}
             </DialogHeader>
-            <form key={showSetup ? "setup" : line} className="grid gap-4" onSubmit={submit}>
+            <form key={showSetup ? "setup" : line} className="grid gap-4" onSubmit={submit} onChange={(event) => {
+              if (line === undefined || showSetup || (!isWine && !isPizza)) return;
+              const fields = new FormData(event.currentTarget);
+              const quantity = isWine ? Number(fields.get("pax")) : Number(fields.get("adults")) + Number(fields.get("children"));
+              setDraftQuantity({ day, line, quantity: Number.isFinite(quantity) ? quantity : 0 });
+            }}>
               {showSetup && heading && sessionDateControls}
               {showSetup ? (
                 <>
                   {!isPizza && <label className="grid gap-1 text-sm">{definition.setupLabel}<Input name="title" required maxLength={200} defaultValue={heading?.title} /></label>}
                   <label className="grid gap-1 text-sm">Horário<Input name="time" type="time" required defaultValue={heading?.start_time.slice(0, 5) ?? defaultStartTime[experience]} /></label>
+                  {experience === "cinema" && <label className="grid gap-1 text-sm">Capacidade (pessoas)<Input name="cinemaCapacity" type="number" min={1} max={5} required defaultValue={heading?.capacity ?? 5} /></label>}
                 </>
               ) : (
                 <>
@@ -543,10 +599,10 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
                   <label className="grid gap-1 text-sm">{customer === "guest" ? "Nome dos hóspedes" : "Nome"}
                     <Input name="name" required maxLength={200} defaultValue={current?.name ?? ""} />
                   </label>
-                  {isWine && (
+                  {(isWine || experience === "cinema") && (
                     <div className={customer === "external" ? "grid grid-cols-2 gap-2 sm:gap-4" : "grid"}>
                       <label className="grid min-w-0 gap-1 text-sm">Pax
-                        <Input name="pax" type="number" min={1} max={999} required defaultValue={current?.pax ?? 1} />
+                        <Input name="pax" type="number" min={1} max={999} required defaultValue={current?.pax ?? (experience === "cinema" && current ? "" : 1)} />
                       </label>
                       {customer === "external" && (
                         <label className="grid min-w-0 gap-1 text-sm">Contato
@@ -597,11 +653,23 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
                   )}
                 </>
               )}
+              {!showSetup && projected && capacity !== null && projected.excess !== null && projected.excess > 0 && (
+                <p role="status">Ocupação prevista: {projected.total} de {capacity}. Excedente: {projected.excess} participantes.</p>
+              )}
               {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
               {stale
                 ? <Button type="button" onClick={reloadSheet}>Recarregar planilha</Button>
                 : <Button type="submit" disabled={busy}>{busy ? "Salvando…" : showSetup && !heading ? "Definir experiência" : "Salvar"}</Button>}
             </form>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>Histórico de cancelamentos</DialogTitle><DialogDescription>Registros cancelados nesta data.</DialogDescription></DialogHeader>
+            {history?.events?.map((event) => <p key={event.id}>{event.event} · {event.occurred_at} · {JSON.stringify(event.previous_state)} → {JSON.stringify(event.next_state)}</p>)}
+            {history?.session && <p>Sessão: {history.session.title} · {history.session.start_time} · cancelada em {history.session.cancelled_at}</p>}
+            {history?.bookings.length ? <ul>{history.bookings.map((booking, index) => <li key={`${booking.line}-${booking.cancelled_at}-${index}`}>Linha {booking.line}: {booking.name}{booking.apartment ? ` · Apto ${booking.apartment}` : ""}{booking.pax ? ` · Pax ${booking.pax}` : ""}{booking.adults !== null ? ` · Adultos ${booking.adults}` : ""}{booking.children !== null ? ` · Crianças ${booking.children}` : ""}{booking.phone ? ` · Contato ${booking.phone}` : ""}{booking.notes ? ` · Observações: ${booking.notes}` : ""} · cancelada em {booking.cancelled_at}</li>)}</ul> : <p>Nenhuma inscrição cancelada.</p>}
           </DialogContent>
         </Dialog>
 
@@ -637,27 +705,13 @@ export function ExperienceSheet({ experience, day, toolbar, onDayChange, onDismi
                 </label>
               )}
               <label className="grid gap-1 text-sm">Capacidade (pax)
-                <Input name="capacity" type="number" min={1} max={PIZZA_MAX_ROWS} required defaultValue={capacity} />
+                <Input name="capacity" type="number" min={1} max={PIZZA_MAX_ROWS} required defaultValue={capacity ?? ""} />
               </label>
               {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
               <Button type="submit" disabled={busy}>{busy ? "Salvando…" : "Salvar"}</Button>
             </form>
           </DialogContent>
         </Dialog>
-
-        <AlertDialog open={overCapacityLine !== undefined}
-          onOpenChange={(open) => { if (!open) setOverCapacityLine(undefined); }}>
-          <AlertDialogContent className="sm:max-w-sm">
-            <AlertDialogHeader>
-              <AlertDialogTitle>Capacidade máxima atingida</AlertDialogTitle>
-              <AlertDialogDescription>Deseja acrescentar mais uma reserva?</AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter className="flex-row justify-between sm:justify-between">
-              <AlertDialogCancel>Não</AlertDialogCancel>
-              <AlertDialogAction onClick={() => setLine(overCapacityLine)}>Sim</AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
 
         <AlertDialog open={deletingSheet} onOpenChange={(open) => { if (!busy) setDeletingSheet(open); }}>
           <AlertDialogContent className="max-w-[min(22rem,calc(100%-2rem))] p-4 sm:max-w-[22rem] sm:p-5">

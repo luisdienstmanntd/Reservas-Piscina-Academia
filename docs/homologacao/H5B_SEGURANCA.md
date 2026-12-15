@@ -1,0 +1,3 @@
+# Segurança — verificação parcial
+
+Funções candidatas SECURITY DEFINER usam search_path vazio e revogação de EXECUTE de PUBLIC, anon e authenticated; service_role é usado pelas ações de recepção. DELETE de sessões e inscrições foi revogado desse papel na migration candidata. Validação de privilégios efetivos, parâmetros, sessão inválida/expirada e todos os caminhos de escrita ainda incompleta. Não se pode afirmar que todos os caminhos diretos preservam garantias. A consulta do histórico permanece condicionada à autenticação existente da recepção; sem identidade individual confiável. Nenhuma credencial real ou banco hospedado foi usado.

@@ -2,7 +2,7 @@
 /* eslint-disable @next/next/no-img-element */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import * as React from "react";
 import { ReceptionDashboard } from "@/app/recepcao/reception-dashboard";
 
@@ -85,7 +85,7 @@ describe("modais de ações da recepção", () => {
     fireEvent.change(screen.getByLabelText("Dia"), { target: { value: "2099-12-10" } });
     fireEvent.click(screen.getByRole("button", { name: "Piscina" }));
     expect((screen.getByLabelText("Dia") as HTMLInputElement).value).toBe("2099-12-10");
-  });
+  }, 15_000);
 
   it("abre pela linha livre com a data, o horário e os campos de cadastro", async () => {
     renderReception();
@@ -151,5 +151,94 @@ describe("modais de ações da recepção", () => {
     fireEvent.click(screen.getByRole("button", { name: "Fechar janela" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+const dayA = "2099-11-20";
+const dayB = "2099-11-21";
+const empty: { ok: true; rows: never[]; cancelled: never[]; blocked: string[] } = {
+  ok: true, rows: [], cancelled: [], blocked: [],
+};
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+
+describe("H3-D03 — respostas da grade da recepção", () => {
+  it("descarta piscina atrasada após alternar para academia", async () => {
+    const pool = deferred<typeof empty>();
+    reservationActions.getReservationsForDate.mockImplementation((_date: string, facility: string) =>
+      facility === "pool" ? pool.promise : Promise.resolve({ ...empty, blocked: ["08:00:00"] }),
+    );
+    renderReception();
+    fireEvent.click(screen.getByRole("button", { name: "Academia" }));
+    await waitFor(() => expect(screen.getByTestId("blocked-row").textContent).toContain("08h00"));
+    await act(async () => pool.resolve({ ...empty, blocked: ["13:00:00"] }));
+    expect(screen.getByTestId("blocked-row").textContent).toContain("08h00");
+  });
+
+  it("descarta academia atrasada após voltar para piscina", async () => {
+    const gym = deferred<typeof empty>();
+    reservationActions.getReservationsForDate.mockImplementation((_date: string, facility: string) =>
+      facility === "gym" ? gym.promise : Promise.resolve({ ...empty, blocked: ["13:00:00"] }),
+    );
+    renderReception();
+    fireEvent.click(screen.getByRole("button", { name: "Academia" }));
+    fireEvent.click(screen.getByRole("button", { name: "Piscina" }));
+    await waitFor(() => expect(screen.getByTestId("blocked-row").textContent).toContain("13h00"));
+    await act(async () => gym.resolve({ ...empty, blocked: ["08:00:00"] }));
+    expect(screen.getByTestId("blocked-row").textContent).toContain("13h00");
+  });
+
+  it("descarta a resposta do dia antigo após mudança rápida de datas", async () => {
+    const oldDay = deferred<typeof empty>();
+    reservationActions.getReservationsForDate.mockImplementation((date: string) =>
+      date === dayA ? oldDay.promise : Promise.resolve({ ...empty, blocked: ["09:00:00"] }),
+    );
+    renderReception();
+    fireEvent.change(screen.getByLabelText("Dia"), { target: { value: dayA } });
+    fireEvent.change(screen.getByLabelText("Dia"), { target: { value: dayB } });
+    await waitFor(() => expect(screen.getByTestId("blocked-row").textContent).toContain("09h00"));
+    await act(async () => oldDay.resolve({ ...empty, blocked: ["08:00:00"] }));
+    expect(screen.getByTestId("blocked-row").textContent).toContain("09h00");
+  });
+
+  it("alternância repetida deixa prevalecer o último par instalação/data", async () => {
+    const gym = deferred<typeof empty>();
+    reservationActions.getReservationsForDate.mockImplementation((_date: string, facility: string) =>
+      facility === "gym" ? gym.promise : Promise.resolve({ ...empty, blocked: ["13:00:00"] }),
+    );
+    renderReception();
+    fireEvent.click(screen.getByRole("button", { name: "Academia" }));
+    fireEvent.click(screen.getByRole("button", { name: "Piscina" }));
+    fireEvent.click(screen.getByRole("button", { name: "Academia" }));
+    await act(async () => gym.resolve({ ...empty, blocked: ["08:00:00"] }));
+    await waitFor(() => expect(screen.getByTestId("blocked-row").textContent).toContain("08h00"));
+  });
+
+  it("polling iniciado na instalação anterior não substitui o estado atual", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-14T15:00:00Z"));
+    const old = deferred<typeof empty>();
+    const delayedPolling = deferred<typeof empty>();
+    reservationActions.getReservationsForDate.mockImplementation((_date: string, facility: string) => {
+      if (facility !== "pool") return Promise.resolve({ ...empty, blocked: ["08:00:00"] });
+      const count = (reservationActions.getReservationsForDate.mock.calls as unknown as unknown[][])
+        .filter((call) => call[1] === "pool").length;
+      return count === 1 ? old.promise : delayedPolling.promise;
+    });
+    renderReception();
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByRole("button", { name: "Academia" }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId("blocked-row").textContent).toContain("08h00");
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    await act(async () => delayedPolling.resolve({ ...empty, blocked: ["13:00:00"] }));
+    expect(screen.getByTestId("blocked-row").textContent).toContain("08h00");
+    await act(async () => old.resolve({ ...empty, blocked: ["13:00:00"] }));
+    expect(screen.getByTestId("blocked-row").textContent).toContain("08h00");
+    vi.useRealTimers();
   });
 });

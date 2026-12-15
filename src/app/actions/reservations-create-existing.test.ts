@@ -49,9 +49,11 @@ describe("createGuestReservation quando o apartamento já tem reserva no dia", (
     expect(r).toMatchObject({ ok: false, code: "conflict", existingSlot: "14:00:00" });
   });
 
-  it("reserva da recepção (sem estadia) também pode ser trocada", async () => {
+  it("não oferece troca de reserva da recepção sem vínculo", async () => {
     fakeDb([{ slot_start: "14:00:00", apartment_number: "211" }], { slot_start: "14:00:00", stay_id: null });
-    expect(await createGuestReservation(INPUT)).toMatchObject({ existingSlot: "14:00:00" });
+    const r = await createGuestReservation(INPUT);
+    expect(r).toMatchObject({ ok: false, code: "conflict" });
+    expect(r).not.toHaveProperty("existingSlot");
   });
 
   it("reserva de OUTRA estadia do apartamento: só recusa (sem existingSlot)", async () => {

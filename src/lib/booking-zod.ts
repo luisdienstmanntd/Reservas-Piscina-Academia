@@ -3,6 +3,9 @@ import { normalizePhone, PHONE_ERROR } from "@/lib/phone";
 import { toUpperText } from "@/lib/text-case";
 
 import { isAllowedApartmentNumber } from "@/lib/apartment-codes";
+import { isValidSlotStartInput } from "@/lib/reservations";
+
+const slotStartSchema = z.string().refine(isValidSlotStartInput, "Horário inválido.");
 
 /** A data existe no calendário? (rejeita 2026-13-45, 2027-02-30...) */
 export function isValidCalendarYmd(s: string): boolean {
@@ -80,7 +83,7 @@ export const stayContactSchema = z.object({
 export const createGuestSchema = z.object({
   facility: facilitySchema,
   reservationDate: isoYmdDateSchema,
-  slotStart: z.string(),
+  slotStart: slotStartSchema,
   guestWhatsapp: guestWhatsappRequiredSchema,
   guestName: guestNameOptionalSchema,
 });
@@ -89,7 +92,7 @@ export const createGuestSchema = z.object({
 export const changeGuestSchema = z.object({
   facility: facilitySchema,
   reservationDate: isoYmdDateSchema,
-  slotStart: z.string(),
+  slotStart: slotStartSchema,
 });
 
 export const guestWhatsappOptionalSchema = z
@@ -109,7 +112,7 @@ export const createReceptionSchema = z.object({
   facility: facilitySchema,
   apartmentNumber: reservationApartmentSchema,
   reservationDate: isoYmdDateSchema,
-  slotStart: z.string(),
+  slotStart: slotStartSchema,
   notes: z
     .string()
     .max(2000, "Observações muito longas (máx. 2000 caracteres).")

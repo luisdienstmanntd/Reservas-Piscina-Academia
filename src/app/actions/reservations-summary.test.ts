@@ -18,15 +18,17 @@ import { getReservationDaySummary } from "./reservations";
 
 const ROWS = [
   { slot_start: "14:00:00", apartment_number: "101", stay_id: null },
-  { slot_start: "16:00:00", apartment_number: "211", stay_id: "s1" },
+  { id: "r-s1", slot_start: "16:00:00", apartment_number: "211", stay_id: "s1", guest_checkout_date: "2099-01-02" },
 ];
 
-function fakeDb(eqs: Array<[string, unknown]> = []) {
+function fakeDb(eqs: Array<[string, unknown]> = [], rows: Array<{
+  id?: string; slot_start: string; apartment_number: string; stay_id: string | null;
+}> = ROWS) {
   const q: Record<string, unknown> = {};
   let n = 0;
   q.eq = (c: string, v: unknown) => {
     eqs.push([c, v]);
-    return ++n >= 3 ? Promise.resolve({ data: ROWS, error: null }) : q;
+    return ++n >= 3 ? Promise.resolve({ data: rows, error: null }) : q;
   };
   mocks.getAdminClient.mockReturnValue({ from: () => ({ select: () => q }) });
 }
@@ -53,7 +55,7 @@ describe("getReservationDaySummary: privacidade e hora do servidor", () => {
     mocks.getValidatedGuestStay.mockResolvedValue({ id: "s1", apartmentNumber: "211", checkoutDate: "2099-01-02" });
     fakeDb();
     const r = await getReservationDaySummary("2099-01-01", "pool");
-    expect(r).toMatchObject({ ok: true, ownSlot: "16:00:00" });
+    expect(r).toMatchObject({ ok: true, ownSlot: "16:00:00", ownReservationId: "r-s1" });
   });
 
   it("reserva do mesmo apartamento feita em OUTRA estadia não pode ser trocada (ownSlot nulo)", async () => {
@@ -62,8 +64,28 @@ describe("getReservationDaySummary: privacidade e hora do servidor", () => {
     fakeDb();
     expect(await getReservationDaySummary("2099-01-01", "pool")).toMatchObject({
       ok: true,
-      ownApartmentBooked: true,
+      ownApartmentBooked: false,
       ownSlot: null,
+    });
+  });
+
+  it("mantém horários sem vínculo ou de outra estadia apenas na disponibilidade", async () => {
+    mocks.readReceptionAuthed.mockResolvedValue(false);
+    const rows = [
+      { id: "desk", slot_start: "14:00:00", apartment_number: "211", stay_id: null },
+      { id: "old", slot_start: "15:00:00", apartment_number: "211", stay_id: "s0" },
+      { id: "own", slot_start: "16:00:00", apartment_number: "211", stay_id: "s1" },
+    ];
+    fakeDb([], rows);
+    mocks.getValidatedGuestStay.mockResolvedValue({ id: "s1", apartmentNumber: "211", checkoutDate: "2099-01-02" });
+    expect(await getReservationDaySummary("2099-01-01", "pool")).toMatchObject({
+      ok: true, occupiedSlots: ["14:00:00", "15:00:00", "16:00:00"],
+      ownSlot: "16:00:00", ownReservationId: "own",
+    });
+    fakeDb([], rows);
+    mocks.getValidatedGuestStay.mockResolvedValue({ id: "s2", apartmentNumber: "211", checkoutDate: "2099-01-02" });
+    expect(await getReservationDaySummary("2099-01-01", "pool")).toMatchObject({
+      ok: true, ownSlot: null, ownReservationId: null, ownApartmentBooked: false,
     });
   });
 
@@ -75,7 +97,7 @@ describe("getReservationDaySummary: privacidade e hora do servidor", () => {
 
   it("hóspede cujo apartamento ainda não reservou recebe ownApartmentBooked=false", async () => {
     mocks.readReceptionAuthed.mockResolvedValue(false);
-    mocks.getValidatedGuestStay.mockResolvedValue({ id: "s1", apartmentNumber: "305", checkoutDate: "2099-01-02" });
+    mocks.getValidatedGuestStay.mockResolvedValue({ id: "s3", apartmentNumber: "305", checkoutDate: "2099-01-02" });
     fakeDb();
     expect(await getReservationDaySummary("2099-01-01", "pool")).toMatchObject({
       ok: true,

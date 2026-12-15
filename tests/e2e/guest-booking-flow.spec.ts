@@ -15,6 +15,10 @@ test.describe("Fluxo hóspede (recepção → token → piscina)", () => {
   test("login, gerar link, reservar slot em 30/12 (ano atual)", async ({
     page,
   }) => {
+    const target = process.env.PLAYWRIGHT_BASE_URL;
+    test.skip(!target || !["localhost", "127.0.0.1"].includes(new URL(target).hostname)
+      || !process.env.RECEPTION_E2E_PASSWORD || !process.env.E2E_GUEST_WHATSAPP,
+    "Requer aplicação local e banco descartável.");
     const year = new Date().getFullYear();
     const checkoutYmd = `${year}-12-30`;
 
@@ -24,9 +28,10 @@ test.describe("Fluxo hóspede (recepção → token → piscina)", () => {
     await page
       .getByLabel("Senha", { exact: true })
       .first()
-      .fill("agendamentovalle2026");
+      .fill(process.env.RECEPTION_E2E_PASSWORD ?? "");
     await page.waitForTimeout(PAUSE_MS);
     await page.getByRole("button", { name: /entrar/i }).first().click();
+    await page.getByRole("button", { name: "Gerar acesso" }).click();
     await page.locator("#ga-apt").waitFor({ state: "visible", timeout: 30_000 });
     await page.waitForTimeout(PAUSE_MS);
 
@@ -55,7 +60,7 @@ test.describe("Fluxo hóspede (recepção → token → piscina)", () => {
     ).toBeVisible({ timeout: 20_000 });
     await page.waitForTimeout(PAUSE_MS);
 
-    await page.locator("#wa").fill("11999999999");
+    await page.locator("#wa").fill(process.env.E2E_GUEST_WHATSAPP ?? "");
     await page.waitForTimeout(PAUSE_MS);
     await page.getByRole("button", { name: /^Continuar$/i }).click();
     // Passo do calendário: só o calendário aparece (sem título nem botão "Ver horários").

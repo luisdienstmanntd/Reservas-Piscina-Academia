@@ -24,3 +24,29 @@ ORDER BY r.facility, r.reservation_date, r.slot_start
 LIMIT 100;
 
 COMMIT;
+
+-- H5. Executar antes das duas migrations candidatas, somente com autorização.
+-- Saída agregada para triagem, sem nomes, contatos ou observações.
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '15s';
+
+SELECT count(*) AS active_slot_duplicate_groups
+FROM (
+  SELECT facility, reservation_date, slot_start
+  FROM public.reservations WHERE status = 'active'
+  GROUP BY facility, reservation_date, slot_start HAVING count(*) > 1
+) AS duplicates;
+
+SELECT count(*) AS active_apartment_duplicate_groups
+FROM (
+  SELECT facility, reservation_date, apartment_number
+  FROM public.reservations WHERE status = 'active'
+  GROUP BY facility, reservation_date, apartment_number HAVING count(*) > 1
+) AS duplicates;
+
+SELECT count(*) AS cinema_bookings_unknown_pax
+FROM public.experience_bookings
+WHERE experience = 'cinema' AND pax IS NULL;
+
+COMMIT;

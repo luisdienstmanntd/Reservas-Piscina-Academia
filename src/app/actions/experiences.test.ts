@@ -86,13 +86,13 @@ describe("ações das experiências", () => {
     expect(JSON.parse(options.body)).toEqual({ day, capacity: 16 });
   });
 
-  it("mantém a planilha do vinho acessível se a tabela de capacidade ainda não existir", async () => {
+  it("informa capacidade indisponível se a tabela de capacidade não existir", async () => {
     mocks.fetch.mockImplementation(async (url: string) =>
       url.includes("wine_daily_capacity")
         ? response({ code: "PGRST205", message: "table not found" }, 404)
         : response([])
     );
-    expect(await loadExperience(wine)).toMatchObject({ ok: true, capacity: 12, bookings: [] });
+    expect(await loadExperience(wine)).toMatchObject({ ok: true, capacity: null, capacityStatus: "unavailable", bookings: [] });
   });
 
   it("ignora uma segunda configuração e retorna a sessão já gravada", async () => {
@@ -101,7 +101,7 @@ describe("ações das experiências", () => {
       response(options.method === "GET" && url.includes("experience_sessions") ? [session] : [])
     );
     expect(await setupExperience(cinema, { title: "Outro filme", start_time: "20:30" }))
-      .toEqual({ ok: true, session, bookings: [] });
+      .toEqual({ ok: true, session, bookings: [], dayCancelled: false });
     const [url, options] = mocks.fetch.mock.calls[0];
     expect(new URL(url).searchParams.get("on_conflict")).toBe("experience,day");
     expect(new Headers(options.headers).get("Prefer")).toContain("resolution=ignore-duplicates");
@@ -161,13 +161,14 @@ describe("ações das experiências", () => {
   });
 
   it("exclui apenas a revisão confirmada e informa quando ela já mudou", async () => {
-    mocks.fetch.mockResolvedValueOnce(response([]))
-      .mockResolvedValueOnce(response([{ line: 3 }]));
+    mocks.fetch.mockResolvedValueOnce(response(false))
+      .mockResolvedValueOnce(response(true));
     const line = { ...pizza, line: 3 };
     expect(await deleteExperienceBooking(line, revision)).toMatchObject({ ok: false });
     expect(await deleteExperienceBooking(line, revision)).toEqual({ ok: true });
     const [url, options] = mocks.fetch.mock.calls[1];
-    expect(new URL(url).searchParams.get("revision")).toBe(`eq.${revision}`);
-    expect(options.method).toBe("DELETE");
+    expect(String(url)).toContain("h5b_cancel_booking");
+    expect(JSON.parse(options.body)).toMatchObject({ expected_revision: revision, booking_line: 3 });
+    expect(options.method).toBe("POST");
   });
 });

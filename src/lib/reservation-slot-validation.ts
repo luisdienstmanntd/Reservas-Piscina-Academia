@@ -2,6 +2,7 @@ import { hotelCalendarDate } from "@/lib/hotel-time";
 import { SLOT_BLOCK_MESSAGE, isSlotEnded } from "@/lib/slot-availability";
 import {
   normalizeSlotStart,
+  isValidSlotStartInput,
   receptionSlotStartsFor,
   slotStartsFor,
   type Facility,
@@ -30,6 +31,7 @@ export function validateStayAndSlot(
   if (guestCheckoutDate !== null && reservationDate > guestCheckoutDate) {
     return "A data da reserva deve ser até o seu check-out.";
   }
+  if (!isValidSlotStartInput(slotStart)) return "Horário inválido.";
   const norm = normalizeSlotStart(slotStart);
   const allowed = new Set(
     forReception ? receptionSlotStartsFor(facility) : slotStartsFor(facility)
