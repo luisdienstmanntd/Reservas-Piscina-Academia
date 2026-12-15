@@ -14,13 +14,19 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 STAGE = "preparação"
+STEP = "setup"
+
+
+def mark(step):
+    global STEP
+    STEP = step
 
 
 def run(args, *, cwd=None, data=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("SUPABASE_")}
     result = subprocess.run(args, cwd=cwd, input=data, capture_output=True, env=env)
     if result.returncode:
-        raise RuntimeError(f"{STAGE}: comando falhou ({result.returncode})")
+        raise RuntimeError(f"{STEP} retornou código {result.returncode}")
     return result.stdout
 
 
@@ -76,9 +82,12 @@ def main():
             raise RuntimeError("Esperadas 32 migrations")
         try:
             STAGE = "inicialização Supabase"
+            mark("supabase start")
             run(["supabase", "start"], cwd=scratch)
             STAGE = "replay de migrations"
+            mark("supabase db reset")
             run(["supabase", "db", "reset", "--no-seed"], cwd=scratch)
+            mark("contagem das migrations")
             if sql(db, "select count(*) from supabase_migrations.schema_migrations;") != "32":
                 raise RuntimeError("Histórico de migrations divergente")
             STAGE = "regressões SQL existentes"
@@ -87,34 +96,41 @@ def main():
             if len(files) != 8:
                 raise RuntimeError("Inventário SQL divergente")
             for file in files:
+                mark("regressão SQL " + file.name)
                 run(["docker", "exec", "-i", db, "psql", "-X", "-U", "postgres",
                      "-d", "postgres", "-v", "ON_ERROR_STOP=1"],
                     data=file.read_bytes())
 
             STAGE = "Auth e API locais"
+            mark("supabase status")
             status = json.loads(run(["supabase", "status", "-o", "json"], cwd=scratch))
             base = status["API_URL"].rstrip("/")
             url = urllib.parse.urlsplit(base)
             if url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost") or url.port != 54321:
                 raise RuntimeError("API fora do endereço local esperado")
             anon, service = status["ANON_KEY"], status["SERVICE_ROLE_KEY"]
+            mark("cadastro Auth local")
             code, session = request(base, "/auth/v1/signup", anon, body={
                 "email": "h5-ci@example.com", "password": "Synthetic-H5-ci-Only-42!"})
             if code not in (200, 201) or not session or not session.get("access_token"):
                 raise RuntimeError("Cadastro local não gerou sessão")
+            mark("fixture sintética de API")
             sql(db, """insert into public.experience_sessions
                 (experience,day,title,start_time,capacity)
                 values ('cinema','2099-01-01','H5 CI','19:00',3);""")
             path = "/rest/v1/experience_sessions?experience=eq.cinema&day=eq.2099-01-01"
+            mark("acesso service_role pela API local")
             code, rows = request(base, path, service)
             if code != 200 or len(rows) != 1:
                 raise RuntimeError("Leitura service_role falhou")
             for token in (None, session["access_token"]):
+                mark("isolamento da API para anon e authenticated")
                 code, rows = request(base, path, anon, token=token)
                 if code not in (401, 403) and not (code == 200 and rows == []):
                     raise RuntimeError("Leitura privada exposta")
 
             STAGE = "cron real"
+            mark("agendamento cron temporário")
             sql(db, """create table public.h5_ci_cron_probe (id integer);
                 select cron.schedule('h5-ci-probe','* * * * *',
                 'insert into public.h5_ci_cron_probe values (1)');""")
@@ -126,16 +142,22 @@ def main():
                 else:
                     raise RuntimeError("Cron não executou no prazo")
             finally:
+                mark("limpeza do cron temporário")
                 sql(db, "select cron.unschedule('h5-ci-probe'); drop table public.h5_ci_cron_probe;")
 
             STAGE = "restauração integral do banco"
             # Novo cluster, sem rede. Nenhum dump é enviado como artefato.
+            mark("identificação da imagem PostgreSQL")
             image = run(["docker", "inspect", "-f", "{{.Config.Image}}", db]).decode().strip()
+            mark("configuração PostgreSQL")
             preload = sql(db, "show shared_preload_libraries;")
+            mark("backup sintético de papéis")
             globals_sql = run(["docker", "exec", db, "pg_dumpall", "-U", "postgres",
                                "--globals-only", "--no-role-passwords"])
             globals_sql = re.sub(rb"(?m)^CREATE ROLE postgres;\r?\n", b"", globals_sql)
+            mark("backup sintético da base")
             dump = run(["docker", "exec", db, "pg_dump", "-U", "postgres", "-Fc", "postgres"])
+            mark("inicialização do cluster de restauração")
             run(["docker", "run", "-d", "--name", restore, "--network", "none",
                  "--user", "postgres", "--entrypoint", "sh", image, "-c",
                  'set -eu; initdb -D /tmp/h5data -A trust -U postgres >/dev/null; '
@@ -144,6 +166,7 @@ def main():
                  '-c cron.database_name=postgres -c cron.launch_active_jobs=off',
                  "sh", preload])
             try:
+                mark("espera do cluster de restauração")
                 for _ in range(60):
                     try:
                         sql(restore, "select 1;")
@@ -152,9 +175,12 @@ def main():
                         time.sleep(2)
                 else:
                     raise RuntimeError("Cluster de restauração indisponível")
+                mark("restauração dos papéis e permissões globais")
                 run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                      "-d", "postgres", "-v", "ON_ERROR_STOP=1"], data=globals_sql)
+                mark("preparação do schema público descartável")
                 sql(restore, "drop schema if exists public cascade;")
+                mark("restauração da base, ACLs e objetos")
                 run(["docker", "exec", "-i", restore, "pg_restore", "-h", "/tmp", "-U", "postgres",
                      "-d", "postgres", "--exit-on-error"], data=dump)
                 # Inclui objetos, ACLs e dados dos schemas de aplicação e serviços.
@@ -164,6 +190,7 @@ def main():
                                "--schema-only", "postgres"])
                     raw = re.sub(rb"(?m)^\\(?:un)?restrict .*\r?\n", b"", raw)
                     return hashlib.sha256(raw).hexdigest()
+                mark("comparação do schema e privilégios restaurados")
                 if fingerprint(db) != fingerprint(restore):
                     raise RuntimeError("Schema ou permissões divergentes após restauração")
                 def data_fingerprint(container):
@@ -172,10 +199,13 @@ def main():
                                "-U", "postgres", "--data-only", "postgres"])
                     raw = re.sub(rb"(?m)^\\(?:un)?restrict .*\r?\n", b"", raw)
                     return hashlib.sha256(raw).hexdigest()
+                mark("comparação dos dados restaurados")
                 if data_fingerprint(db) != data_fingerprint(restore):
                     raise RuntimeError("Dados divergentes após restauração")
+                mark("comparação da tabela Auth restaurada")
                 if sql(restore, "select count(*) from auth.users;") != sql(db, "select count(*) from auth.users;"):
                     raise RuntimeError("Dados Auth divergentes")
+                mark("verificação dos dados sintéticos restaurados")
                 if sql(restore, "select count(*) from public.experience_sessions where day='2099-01-01';") != "1":
                     raise RuntimeError("Dados de aplicação divergentes")
             finally:
@@ -189,6 +219,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except Exception as error:
         # Não imprimir saídas do CLI, dumps, chaves ou respostas de autenticação.
-        raise SystemExit("H5: falha na etapa " + STAGE + "; homologação pendente.")
+        detail = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+        raise SystemExit("H5: falha em " + STAGE + " / " + STEP + " (" +
+                         detail + "); homologação pendente.")
