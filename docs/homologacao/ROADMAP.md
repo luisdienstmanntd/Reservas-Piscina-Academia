@@ -147,3 +147,11 @@ H5 exige CI do SHA definitivo, Supabase completo validado, restauração verific
 O candidato foi versionado localmente em `aa056f240d704ea162b1dd39d33b207921283edf`. O commit de continuidade subsequente preserva o código validado. A tentativa do CLI Supabase em cópia isolada terminou por ausência de Docker/Podman. O procedimento de restauração PostgreSQL passou em dois clusters. A validação completa de Supabase continua bloqueada.
 
 A CI remota do candidato ainda não existe. O GitHub informou main sem proteção e acesso 403 ao detalhe. O projeto Vercel piscina está em Automatic, sem hooks visíveis. O segundo projeto não apareceu no escopo disponível. Manter push e PR bloqueados até comprovar os controles dos dois projetos. O workflow keep-alive só tem agendamento e execução manual e consulta o banco configurado. Não acioná-lo durante a homologação.
+
+
+### Gate final H5
+
+1. Proteger main por acesso administrativo, exigindo PR, check `TypeScript, ESLint e testes`, bloqueio de force push e exclusão. Zero aprovações obrigatórias permite manutenção individual. Conferir o check Supabase isolado após sua primeira execução válida e incluí-lo como obrigatório.
+2. Confirmar nos dois projetos Vercel a exclusão da branch candidata e dos eventos de PR, o diretório raiz, hooks e escopo das variáveis. A regra versionada depende de ser interpretada por ambos. Sem comprovação, manter push e PR suspensos.
+3. Após comprovação, publicar a branch e abrir PR draft. Executar CI do candidato e verificar o gate Supabase. Confirmar recuperação de banco, serviços e permissões com dados sintéticos. O workflow preparado ainda não foi executado.
+4. Permanecem os gates operacionais já descritos neste roadmap. Merge, implantação hospedada e piloto exigem autorização própria.

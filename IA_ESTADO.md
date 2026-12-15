@@ -85,3 +85,16 @@ O hotel aprovou titularidade exclusivamente por `stay_id` validado. Reservas de 
 - O remoto local `github` aponta para o repositório autorizado. O `origin` original continua apontando para o checkout de referência local. Nenhum push foi realizado.
 - A tentativa de iniciar Supabase em cópia descartável retornou ausência de Docker/Podman. O CLI instalado exigiu adaptar o nome de inbucket apenas na cópia temporária. O stack completo não iniciou e cron real permanece pendente.
 - O ensaio de triagem SQL foi executado em dados sintéticos legados e identificou a inscrição de cinema com pax desconhecido. O arquivo de consulta continua somente leitura e requer autorização específica para qualquer uso hospedado.
+
+
+## H5 — desbloqueio final
+
+- Base local verificada `f88019eb227319168b49ad898ede96120ce950ab`. Código funcional e hashes das duas migrations preservados. O SHA deste checkpoint é obtido com `git rev-parse HEAD`.
+- Main remota `600659358b5e0ee7de208ffdaa651fe95dbf4e95`, protegida = false. A integração GitHub não tem acesso à API administrativa de proteção. A configuração permanece pendente no painel do proprietário.
+- No escopo Vercel piscina, o projeto piscina atende o domínio público, acompanha main em Production e branches em Preview. Não há Deploy Hooks visíveis. Há variáveis com escopo All Environments. O segundo projeto não está acessível no escopo disponível. Ver [riscos](docs/homologacao/REGISTRO_RISCOS.md).
+- Preparada CI Supabase descartável em `.github/workflows/h5-supabase.yml` e `.github/scripts/h5_supabase_ci.py`. A configuração adapta apenas a cópia temporária de inbucket para CLI 3.6.0. Sintaxe Python e YAML verificadas. Execução em runner, cron, Auth/API e restauração do banco ainda não comprovados. Recuperação de serviços e objetos externos permanece pendente de evidência específica.
+- Sem push, PR, merge ou deploy. A CI histórica [44111551074](https://github.com/luisdienstmanntd/Reservas-Piscina-Academia/actions/runs/44111551074) pertence à base. O candidato não tem CI remota.
+- A credencial histórica era a senha de login da recepção usada no E2E antigo. Ausente no candidato, ainda presente no histórico. Solicitar rotação segura ao responsável se válida, sem alterar histórico ou credenciais nesta etapa.
+- Próxima ação após comprovar isolamento dos dois projetos Vercel e seus gatilhos. Configurar proteção da main por acesso administrativo, publicar a branch e abrir PR draft somente após comprovação. Conferir CI do SHA publicado. Ver [roadmap](docs/homologacao/ROADMAP.md).
+
+- Verificação complementar: status históricos do GitHub apontam o segundo projeto para o escopo Vercel `luis-projects-009ade49`. O acesso direto ao painel retornou 404 na sessão atual. Solicitar acesso ao proprietário e confirmar domínio e controles nesse escopo.

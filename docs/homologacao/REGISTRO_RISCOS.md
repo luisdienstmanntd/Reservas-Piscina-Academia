@@ -115,3 +115,12 @@ Os resultados históricos H2.1 e H5.B.1 foram preservados. O replay conjunto das
 - **R-026 · Parcialmente mitigado.** Restauração PostgreSQL sintética em cluster separado passou, incluindo comparação de ACLs, papéis, políticas e dados e retorno ao estado pré-cutover. Cron real, Auth, Storage e restauração integral do Supabase permanecem pendentes.
 - **R-031 · Mitigado localmente.** Titularidade por stay_id validado e regressões aprovadas. Links compartilhados da mesma estadia continuam conferindo acesso conforme o modelo.
 - **R-032/R-018 · Acompanhar no piloto.** Manter janela controlada, drenagem de transações e atendimento manual. A compatibilidade e a existência de conflitos no banco hospedado permanecem desconhecidas.
+
+
+### H5 — evidência atual
+
+- **R-008 · Bloqueante.** Em piscina, Production acompanha main e serve o domínio público. Preview acompanha branches e há variáveis All Environments. A ausência de hooks foi observada nesse projeto. O segundo projeto segue sem acesso e sem comprovação de isolamento. A regra nominal em vercel.json não comprova sozinha o comportamento de ambos os projetos.
+- **R-001/R-006 · Abertos.** Main ainda sem proteção comprovada. Credencial histórica de login da recepção permanece no histórico; verificar validade e coordenar rotação autorizada.
+- **R-026 · Parcial.** Workflow descartável preparado e validado estaticamente. Supabase completo, cron real e restauração integrada ainda sem execução. O ensaio de restauração do banco não comprova recuperação dos serviços hospedados.
+
+- **R-008 · Complemento.** Os status históricos apontam o segundo projeto para `luis-projects-009ade49/agendamentos-piscina-academia`. O painel direto retornou 404 nesta sessão. Conta, domínio atual e configuração precisam de confirmação pelo responsável.
