@@ -78,3 +78,10 @@ O hotel aprovou titularidade exclusivamente por `stay_id` validado. Reservas de 
 - Vercel piscina mostrou repositório vinculado, produção main, Ignored Build Step Automatic e nenhum Deploy Hook. O segundo projeto não apareceu no único escopo acessível. Não foi comprovada a leitura do vercel.json pelos dois projetos nem a separação de variáveis. Push e PR bloqueados pela condição da autorização. Nenhuma configuração hospedada foi alterada.
 - Supabase completo e pg_cron real permanecem pendentes. Docker e Podman não foram encontrados; WSL retornou acesso negado. Usar runner isolado com runtime de contêineres autorizado. Não houve acesso ao banco hospedado.
 - Próxima ação depende de acesso aos dois painéis Vercel, comprovação de bloqueio Git/PR e escopo de variáveis, e ambiente isolado Supabase. Ver sequência e contingência no [roadmap](docs/homologacao/ROADMAP.md). Sem push, PR, merge, deploy ou liberação.
+
+### Versionamento e bloqueio de publicação
+
+- Commit funcional e documental local `aa056f240d704ea162b1dd39d33b207921283edf`, filho de `76de4978717edb6bd083a0b4f0b353c2f825afdf`. O diff funcional entre esses commits mantém o SHA-256 aprovado. O HEAD deste checkpoint é consultável por `git rev-parse HEAD`.
+- O remoto local `github` aponta para o repositório autorizado. O `origin` original continua apontando para o checkout de referência local. Nenhum push foi realizado.
+- A tentativa de iniciar Supabase em cópia descartável retornou ausência de Docker/Podman. O CLI instalado exigiu adaptar o nome de inbucket apenas na cópia temporária. O stack completo não iniciou e cron real permanece pendente.
+- O ensaio de triagem SQL foi executado em dados sintéticos legados e identificou a inscrição de cinema com pax desconhecido. O arquivo de consulta continua somente leitura e requer autorização específica para qualquer uso hospedado.

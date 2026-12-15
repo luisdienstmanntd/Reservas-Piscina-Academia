@@ -141,3 +141,9 @@ O projeto Vercel piscina está em Automatic, sem Deploy Hooks visíveis. O paine
 ### Piloto e liberação
 
 H5 exige CI do SHA definitivo, Supabase completo validado, restauração verificada, proteção da main e controles de deploy confirmados. Com ambiente dedicado, usar dados sintéticos e roteiro supervisionado de login, emissão de link, reservas, bloqueios, experiências, alertas e atendimento manual. Registrar aceite da recepção e responsáveis por incidentes. H6 exige autorização própria e acompanhamento de erros, conflitos e acesso; suspender a expansão diante de falha de integridade ou autorização.
+
+### Checkpoint de versionamento H5
+
+O candidato foi versionado localmente em `aa056f240d704ea162b1dd39d33b207921283edf`. O commit de continuidade subsequente preserva o código validado. A tentativa do CLI Supabase em cópia isolada terminou por ausência de Docker/Podman. O procedimento de restauração PostgreSQL passou em dois clusters. A validação completa de Supabase continua bloqueada.
+
+A CI remota do candidato ainda não existe. O GitHub informou main sem proteção e acesso 403 ao detalhe. O projeto Vercel piscina está em Automatic, sem hooks visíveis. O segundo projeto não apareceu no escopo disponível. Manter push e PR bloqueados até comprovar os controles dos dois projetos. O workflow keep-alive só tem agendamento e execução manual e consulta o banco configurado. Não acioná-lo durante a homologação.
