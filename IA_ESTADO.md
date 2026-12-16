@@ -101,3 +101,7 @@ O hotel aprovou titularidade exclusivamente por `stay_id` validado. Reservas de 
 ## H5 — recuperação no PR #69, 16/12/2026
 
 Base 498385e72608b1824e050e3177e445521e52e781. A execução 49695436598 registrou 12 diferenças lógicas. O ensaio identifica colunas sem divulgar valores e mantém a reprovação por qualquer diferença integral. Uma cópia física offline no runner sintético exige volume exclusivo, imagem e versão idênticas, SHA-256 e comparação do arquivo extraído. Após reinício, conferir inventário, privilégios, login, API, oito regressões e execução acelerada das três rotinas. Consultar o resultado do SHA no PR antes de decidir o aceite. Sem aprovação automática de ressalvas.
+
+## H5 — decisão vigente do proprietário no PR #69
+
+Aceita a recuperação operacional sintética de b8998fd817ca645abff76e7b031ae16fd52cb5a2 nos limites do código examinado. Sem dependência direta identificada de Realtime. A execução 49797731060 continua reprovada em igualdade integral. A CI do novo head separa os resultados do mesmo ensaio. Conferir ambos no PR e a baseline de 342 testes. Esta decisão substitui as pendências históricas de publicação da branch e validação local. Permanecem os controles de implantação do roadmap. Sem autorização para integrar ou publicar a aplicação.

@@ -306,7 +306,48 @@ def main():
                     raise RuntimeError("Volume ou tablespace inesperado")
                 return info["Image"], sql(db, "show server_version_num")
 
+            publication_before = sql(db, "select coalesce(jsonb_agg(to_jsonb(p) order by pubname,schemaname,tablename)::text,'[]') from pg_publication_tables p where schemaname in ('_realtime','realtime');")
+            physical_rules = {
+                "_realtime.extensions": "id inserted_at updated_at",
+                "_realtime.tenants": "id inserted_at updated_at",
+                "_realtime.feature_flags": "updated_at",
+            }
+            logical_rules = {
+                **physical_rules, "_realtime.feature_flags": "id inserted_at updated_at",
+                "storage.migrations": "executed_at", "supabase_functions.migrations": "inserted_at",
+                "_realtime.schema_migrations": "inserted_at", "realtime.schema_migrations": "inserted_at",
+                "cron.job": "jobid", "cron.jobid_seq": "last_value log_cnt",
+                "cron.runid_seq": "is_called log_cnt",
+            }
+
+            def canonical(rules):
+                # Preserve row associations, multiplicity, tenant_external_id and settings.
+                rows = {}
+                for table, names in rules.items():
+                    omit = ", ".join("'" + name + "'" for name in names.split())
+                    record = ("jsonb_build_object('last_value',last_value,'log_cnt',log_cnt,'is_called',is_called)"
+                              if table.endswith("_seq") else "to_jsonb(t)")
+                    rows[table] = sql(db, f"""select coalesce(jsonb_agg(r order by r)::text,'[]')
+                        from (select {record} - array[{omit}]::text[] r from {table} t) x;""")
+                return rows
+
+            def allowed_keys(rules):
+                keys = set()
+                for table in rules:
+                    schema_name, name = table.split(".")
+                    prefix = ("Name: " + name + "; Type: SEQUENCE SET" if name.endswith("_seq")
+                              else "Data for Name: " + name + "; Type: TABLE DATA")
+                    header = ("-- " + prefix + "; Schema: " + schema_name + "; Owner: ").encode()
+                    keys.update(k for k in before if isinstance(k, tuple) and k[0] == "data"
+                                and k[1].startswith(header))
+                return keys
+
             before = snapshot()
+            physical_source = canonical(physical_rules)
+            logical_source = canonical(logical_rules)
+            probe_only = sql(db, """select not exists(select 1 from cron.job_run_details
+                where command is distinct from 'insert into public.h5_ci_cron_probe values (1)'
+                or status is distinct from 'succeeded');""") == "t"
             original = fields()
             identity = None
             archive = "h5-archive-" + run_id
@@ -379,6 +420,14 @@ def main():
             for item in errors:
                 print("H5 diff", item, flush=True)
             compare_fields("logical")
+            logical_keys = allowed_keys(logical_rules) | {"cron"}
+            if probe_only and sql(db, "select count(*) from cron.job_run_details;") == "0":
+                logical_keys |= allowed_keys(["cron.job_run_details"])
+            unexpected = [k for k in before.keys() | after.keys()
+                          if before.get(k) != after.get(k) and k not in logical_keys]
+            logical_ok = (not unexpected and "fixture" not in errors
+                          and canonical(logical_rules) == logical_source)
+            print("logical baseline equivalent", logical_ok, flush=True)
             STAGE = "recuperacao fisica"
             mark("restauracao offline e conferencia SHA256")
             if identity is None:
@@ -387,11 +436,15 @@ def main():
             mark("inventario fisico")
             restored = snapshot()
             compare_fields("physical")
+            equivalent = canonical(physical_rules) == physical_source
+            print("physical row associations equivalent", equivalent, flush=True)
             different = [k for k in before.keys() | restored.keys() if before.get(k) != restored.get(k)]
             for key in different:
                 print("physical diff", str(key)[:160], flush=True)
             if sql(db, acl_query).encode() != api_acl:
                 raise RuntimeError("ACL fisica divergente")
+            if sql(db, "select coalesce(jsonb_agg(to_jsonb(p) order by pubname,schemaname,tablename)::text,'[]') from pg_publication_tables p where schemaname in ('_realtime','realtime');") != publication_before:
+                raise RuntimeError("Publicacao Realtime divergente")
             print("physical differences", len(different), flush=True)
             mark("login restaurado e API")
             code, login = request(base, "/auth/v1/token?grant_type=password", anon, body={
@@ -426,11 +479,12 @@ def main():
             else:
                 raise RuntimeError("Cron restaurado sem tres sucessos")
             print("physical cron 3/3 OK", flush=True)
-            if different:
-                raise RuntimeError("Divergencias fisicas")
-            if errors:
-                raise RuntimeError(f"{len(errors)} divergências após restauração")
-            print("H5: 32 migrations, 8 regressões SQL, Auth/API, cron e restauração do banco aprovados.")
+            mark("decisao dos gates")
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
+                print("strict=" + ("different" if different or errors else "equal"), file=output)
+            if not logical_ok or not equivalent or set(different) - allowed_keys(physical_rules):
+                raise RuntimeError("Divergencia fora do contrato de recuperacao")
+            print("H5 operacional aprovada. Igualdade integral em check separado.")
         finally:
             subprocess.run(["supabase", "stop", "--no-backup"], cwd=scratch, capture_output=True)
 

@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   supabase:
-    name: Supabase isolado
+    name: Homologação e recuperação operacional
+    outputs:
+      strict: ${{ steps.recovery.outputs.strict }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -25,4 +27,18 @@ jobs:
         with:
           version: 3.6.0
       - name: Validar Supabase local descartável
+        id: recovery
         run: python3 .github/scripts/h5_supabase_ci.py
+
+  strict:
+    name: Comparação de igualdade integral
+    needs: supabase
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Conferir resultado integral do mesmo ensaio
+        env:
+          RESULT: ${{ needs.supabase.outputs.strict }}
+        run: |
+          echo "Resultado integral = ${RESULT:-indisponível}"
+          test "$RESULT" = equal

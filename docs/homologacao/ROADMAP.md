@@ -155,3 +155,10 @@ A CI remota do candidato ainda não existe. O GitHub informou main sem proteçã
 2. Confirmar nos dois projetos Vercel a exclusão da branch candidata e dos eventos de PR, o diretório raiz, hooks e escopo das variáveis. A regra versionada depende de ser interpretada por ambos. Sem comprovação, manter push e PR suspensos.
 3. Após comprovação, publicar a branch e abrir PR draft. Executar CI do candidato e verificar o gate Supabase. Confirmar recuperação de banco, serviços e permissões com dados sintéticos. O workflow preparado ainda não foi executado.
 4. Permanecem os gates operacionais já descritos neste roadmap. Merge, implantação hospedada e piloto exigem autorização própria.
+
+### H5 — sequência vigente após o aceite local do PR #69
+
+1. Conferir o SHA revisado. Exigir PR e os checks "TypeScript, ESLint e testes" e "Homologação e recuperação operacional" na main. Bloquear exclusão e force push. Manter "Comparação de igualdade integral" visível e independente. A falha estrita mantém o workflow vermelho.
+2. Antes de integrar, comprovar rotação da senha histórica da recepção, invalidar sessões antigas e retirar acesso público dos previews antigos em ambos os projetos. Conferir aliases, hooks, diretórios, variáveis isoladas e impedir publicação automática durante a janela.
+3. Após autorização, validar backup criptografado restaurável, serviços externos aplicáveis, conflitos legados e ocupação desconhecida de cinema. Bloquear inscrições até regularização documentada. Pausar escritas, drenar transações, aplicar somente versões pendentes autorizadas em ordem e validar permissões, contagens e cron. Publicar apenas a versão aprovada em janela controlada. Em falha manter pausa e seguir a recuperação descrita acima.
+4. Piloto supervisionado da recepção em ambiente dedicado com dados sintéticos. Conferir login, link, reservas, bloqueios, experiências, alertas e contingência manual. Interromper por falha de autorização ou integridade. Registrar aceite da recepção antes de qualquer expansão autorizada.

@@ -124,3 +124,9 @@ Os resultados históricos H2.1 e H5.B.1 foram preservados. O replay conjunto das
 - **R-026 · Parcial.** Workflow descartável preparado e validado estaticamente. Supabase completo, cron real e restauração integrada ainda sem execução. O ensaio de restauração do banco não comprova recuperação dos serviços hospedados.
 
 - **R-008 · Complemento.** Os status históricos apontam o segundo projeto para `luis-projects-009ade49/agendamentos-piscina-academia`. O painel direto retornou 404 nesta sessão. Conta, domínio atual e configuração precisam de confirmação pelo responsável.
+
+### H5 — decisão vigente do PR #69
+
+R-026 aceito localmente. Na restauração física apenas id, inserted_at e updated_at de _realtime.extensions e _realtime.tenants e updated_at de _realtime.feature_flags podem variar, mantendo as demais colunas associadas por linha e as permissões. A restauração lógica continua com as limitações do [inventário anterior](https://github.com/luisdienstmanntd/Reservas-Piscina-Academia/pull/69#issuecomment-7770924049), incluindo perda do histórico da sonda. Diferenças adicionais bloqueiam o gate operacional. Serviços hospedados permanecem fora desta evidência.
+
+R-001, R-006 e R-008 continuam abertos para implantação. Exigir proteção da main, rotação comprovada, invalidação de sessões e isolamento de previews antigos nos dois projetos antes da publicação.
