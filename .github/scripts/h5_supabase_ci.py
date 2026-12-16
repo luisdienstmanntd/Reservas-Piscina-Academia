@@ -230,10 +230,17 @@ def main():
             history = backup("history", "--schema", "supabase_migrations", "--data-only", "--use-copy")
             # Preserve cron data and sequences omitted by the general CLI export.
             mark("backup complementar do cron")
-            cron = run(["docker", "exec", db, "pg_dump", "-U", "postgres",
-                        "--data-only", "--schema=cron", "postgres"])
+            full_data = run(["docker", "exec", db, "pg_dump", "-U", "postgres",
+                             "--data-only", "postgres"])
+            # Extension-owned tables are not reliably selected by a schema filter.
+            # Use their exact COPY and setval statements from the complete dump.
+            cron = b"\n".join(re.findall(
+                rb"(?ms)^COPY cron\.(?:job|job_run_details) .*?^\\\.$|^SELECT pg_catalog\.setval\('cron\.(?:jobid_seq|runid_seq)'[^\n]+",
+                full_data))
+            if b"COPY cron.job " not in cron or b"COPY cron.job_run_details " not in cron:
+                raise RuntimeError("Backup cron incompleto")
             if re.search(rb'(?m)^COPY "?cron"?\.', data):
-                cron = b""
+                raise RuntimeError("CLI já inclui dados cron")
             # Fresh Supabase projects apply default grants when creating public objects.
             # Reconstruct the three API roles' explicit ACLs from the source catalog.
             mark("backup dos privilégios de API")
@@ -257,6 +264,15 @@ def main():
                   from objects cross join lateral aclexplode(acl)
                   join pg_roles on oid=grantee
                   where rolname in ('anon','authenticated','service_role')
+                  union all
+                  select format('TABLE public.%I', c.relname), 3,
+                    format('GRANT %s (%I) ON TABLE public.%I TO %I%s;', privilege_type,
+                      a.attname, c.relname, r.rolname, case when is_grantable then ' WITH GRANT OPTION' else '' end)
+                  from pg_class c join pg_attribute a on a.attrelid=c.oid
+                  cross join lateral aclexplode(a.attacl)
+                  join pg_roles r on r.oid=grantee
+                  where c.relnamespace='public'::regnamespace and c.relowner='postgres'::regrole
+                    and r.rolname in ('anon','authenticated','service_role')
                 ) select stmt from commands order by obj, phase, stmt;
             """
             api_acl = sql(db, acl_query).encode()
