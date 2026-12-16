@@ -188,7 +188,7 @@ def main():
             mark("backup sintético de papéis")
             globals_sql = run(["docker", "exec", db, "pg_dumpall", "-U", "postgres",
                                "--globals-only", "--no-role-passwords"])
-            postgres_role_sql = []
+            role_attribute_sql = []
             filtered_globals = []
             membership_entries = []
             for line in globals_sql.splitlines(keepends=True):
@@ -198,8 +198,10 @@ def main():
                     continue
                 if re.match(rb'(?i)^CREATE ROLE (?:"postgres"|postgres)(?:\s|;)', line):
                     continue
-                if re.match(rb'(?i)^ALTER ROLE (?:"postgres"|postgres)(?:\s|;)', line):
-                    postgres_role_sql.append(line)
+                role_alter = re.match(rb'(?i)^ALTER ROLE (?:"([^"\r\n]+)"|([^\s;]+))', line)
+                if role_alter:
+                    role_name = (role_alter.group(1) or role_alter.group(2)).decode()
+                    role_attribute_sql.append((role_name, line))
                     continue
                 membership = re.match(
                     rb'(?is)^\s*GRANT\s+(?:"([^"\r\n]+)"|([^\s,;]+))\s+TO\s+'
@@ -217,6 +219,13 @@ def main():
                     membership_entries.append((role, member, grantor, admin_option, line))
                     continue
                 filtered_globals.append(line)
+            grantors = {entry[2] for entry in membership_entries}
+            deferred_role_sql = []
+            for role_name, line in role_attribute_sql:
+                if role_name == "postgres" or role_name in grantors:
+                    deferred_role_sql.append((role_name, line))
+                else:
+                    filtered_globals.append(line)
             globals_sql = b"".join(filtered_globals)
             mark("backup sintético da base")
             dump = run(["docker", "exec", db, "pg_dump", "-U", "postgres", "-Fc", "postgres"])
@@ -242,31 +251,28 @@ def main():
                 run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                      "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"], data=globals_sql)
                 if membership_entries:
-                    superusers = set(sql(db, "select rolname from pg_roles where rolsuper;").splitlines())
-                    # The isolated restore cluster bootstraps postgres as superuser;
-                    # its candidate attributes are applied after all restoration work.
-                    superusers.add("postgres")
-                    pending_memberships = membership_entries.copy()
-                    ordered_memberships = bytearray()
-                    admin_memberships = set()
-                    while pending_memberships:
-                        index = next((i for i, entry in enumerate(pending_memberships)
-                                      if entry[2] in superusers or (entry[0], entry[2]) in admin_memberships), None)
-                        if index is None:
-                            raise RuntimeError("Não foi possível ordenar as associações administrativas")
-                        entry = pending_memberships.pop(index)
+                    # A managed grantor can lack bootstrap authority on a clean
+                    # cluster. Elevate only in this disposable target, preserve its
+                    # recorded GRANTED BY identity, then restore its original attrs.
+                    elevations = bytearray()
+                    for grantor in sorted(grantors - {"postgres"}):
+                        quoted = grantor.replace('"', '""').encode()
+                        elevations.extend(b'ALTER ROLE "' + quoted + b'" WITH SUPERUSER;\n')
+                    mark("elevação temporária dos grantors no cluster descartável")
+                    run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
+                         "-d", "postgres", "-v", "ON_ERROR_STOP=1"], data=bytes(elevations))
+                    role_grants = bytearray()
+                    for entry in membership_entries:
                         if entry[2] != "postgres":
                             grantor = entry[2].replace('"', '""').encode()
-                            ordered_memberships.extend(b'SET SESSION AUTHORIZATION "' + grantor + b'";\n')
-                        ordered_memberships.extend(entry[4])
+                            role_grants.extend(b'SET SESSION AUTHORIZATION "' + grantor + b'";\n')
+                        role_grants.extend(entry[4])
                         if entry[2] != "postgres":
-                            ordered_memberships.extend(b"RESET SESSION AUTHORIZATION;\n")
-                        if entry[3]:
-                            admin_memberships.add((entry[0], entry[1]))
-                    mark("restauração ordenada das associações de papéis")
+                            role_grants.extend(b"RESET SESSION AUTHORIZATION;\n")
+                    mark("restauração das associações com grantor original")
                     run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                          "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"],
-                        data=bytes(ordered_memberships))
+                        data=bytes(role_grants))
                 mark("preparação do schema público descartável")
                 sql(restore, "drop schema if exists public cascade;")
                 mark("restauração da base, ACLs e objetos")
@@ -300,11 +306,12 @@ def main():
                 # O papel-alvo pode perder CREATEROLE ou SUPERUSER. Aplicá-lo após
                 # a restauração e as comparações para preservar o poder administrativo
                 # usado temporariamente pelo processo de recuperação.
-                mark("restauração final dos atributos do papel postgres")
-                if postgres_role_sql:
+                mark("restauração final dos atributos dos papéis grantors")
+                if deferred_role_sql:
+                    deferred_role_sql.sort(key=lambda entry: entry[0] == "postgres")
                     run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                          "-d", "postgres", "-v", "ON_ERROR_STOP=1"],
-                        data=b"".join(postgres_role_sql))
+                        data=b"".join(line for _, line in deferred_role_sql))
                 def role_fingerprint(container):
                     socket = ["-h", "/tmp"] if container == restore else []
                     return sql(container, """select coalesce(jsonb_agg(
