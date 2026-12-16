@@ -281,10 +281,12 @@ def main():
                               "cron.job_run_details", "storage.migrations", "supabase_functions.migrations",
                               "_realtime.schema_migrations", "realtime.schema_migrations", "_realtime.tenants",
                               "cron.jobid_seq", "cron.runid_seq"):
+                    record = ("jsonb_build_object('last_value',last_value,'log_cnt',log_cnt,'is_called',is_called)"
+                              if table.endswith("_seq") else "to_jsonb(t)")
                     result[table] = json.loads(sql(db, f"""
                         select coalesce(jsonb_object_agg(k,h),'{{}}') from (
                           select k, md5(jsonb_agg(v order by v)::text) h
-                          from {table} t cross join lateral jsonb_each(to_jsonb(t)) e(k,v)
+                          from {table} t cross join lateral jsonb_each({record}) e(k,v)
                           group by k) x;"""))
                 return result
 
