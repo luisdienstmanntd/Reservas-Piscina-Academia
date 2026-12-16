@@ -282,15 +282,30 @@ def main():
                 run(["docker", "exec", "-i", restore, "pg_restore", "-h", "/tmp", "-U", "postgres",
                      "-d", "postgres", "--exit-on-error"], data=dump)
                 # Inclui objetos, ACLs e dados dos schemas de aplicação e serviços.
-                def fingerprint(container):
+                def schema_dump(container):
                     socket = ["-h", "/tmp"] if container == restore else []
                     raw = run(["docker", "exec", container, "pg_dump", *socket, "-U", "postgres",
                                "--schema-only", "postgres"])
                     raw = re.sub(rb"(?m)^\\(?:un)?restrict .*\r?\n", b"", raw)
-                    return hashlib.sha256(raw).hexdigest()
+                    return raw
+                def schema_summary(raw):
+                    lines = raw.decode("utf-8", "replace").splitlines()
+                    return {
+                        "lines": len(lines),
+                        "create": sum(bool(re.match(r"^CREATE\s", line, re.I)) for line in lines),
+                        "grant": sum(bool(re.match(r"^\s*(?:GRANT|REVOKE)\b", line, re.I)) for line in lines),
+                        "owner": sum(" OWNER TO " in line.upper() for line in lines),
+                        "default_acl": sum("ALTER DEFAULT PRIVILEGES" in line.upper() for line in lines),
+                        "comment": sum(bool(re.match(r"^COMMENT ON ", line, re.I)) for line in lines),
+                    }
                 mark("comparação do schema e privilégios restaurados")
-                if fingerprint(db) != fingerprint(restore):
-                    raise RuntimeError("Schema ou permissões divergentes após restauração")
+                source_schema, restored_schema = schema_dump(db), schema_dump(restore)
+                if source_schema != restored_schema:
+                    source_summary, restored_summary = schema_summary(source_schema), schema_summary(restored_schema)
+                    differences = [f"{key}:{source_summary[key]}->{restored_summary[key]}"
+                                   for key in source_summary if source_summary[key] != restored_summary[key]]
+                    detail = ",".join(differences) if differences else "SQL definitions differ"
+                    raise RuntimeError("Schema/permissões divergentes (" + detail + ")")
                 def data_fingerprint(container):
                     socket = ["-h", "/tmp"] if container == restore else []
                     raw = run(["docker", "exec", container, "pg_dump", *socket,
@@ -352,7 +367,7 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         # Não imprimir saídas do CLI, dumps, chaves ou respostas de autenticação.
-        detail = (str(error)[:160] if isinstance(error, (RuntimeError, TypeError))
+        detail = (str(error)[:300] if isinstance(error, (RuntimeError, TypeError))
                   else type(error).__name__)
         raise SystemExit("H5: falha em " + STAGE + " / " + STEP + " (" +
                          detail + "); homologação pendente.")
