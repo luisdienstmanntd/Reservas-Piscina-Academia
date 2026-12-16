@@ -206,6 +206,8 @@ def main():
 
             def snapshot():
                 result = {"roles": role_fingerprint(db), "memberships": membership_fingerprint(db),
+                          "cron_definitions": sql(db, """select jsonb_agg(to_jsonb(j) - 'jobid' order by jobname)
+                              from cron.job j;"""),
                           "cron": sql(db, "select jsonb_agg(to_jsonb(j) order by jobid) from cron.job j;"),
                           "auth": sql(db, "select count(*) from auth.users;")}
                 for kind in ("schema", "data"):
@@ -230,17 +232,12 @@ def main():
             history = backup("history", "--schema", "supabase_migrations", "--data-only", "--use-copy")
             # Preserve cron data and sequences omitted by the general CLI export.
             mark("backup complementar do cron")
-            full_data = run(["docker", "exec", db, "pg_dump", "-U", "postgres",
-                             "--data-only", "postgres"])
-            # Extension-owned tables are not reliably selected by a schema filter.
-            # Use their exact COPY and setval statements from the complete dump.
-            cron = b"\n".join(re.findall(
-                rb"(?ms)^COPY cron\.(?:job|job_run_details) .*?^\\\.$|^SELECT pg_catalog\.setval\('cron\.(?:jobid_seq|runid_seq)'[^\n]+",
-                full_data))
-            if b"COPY cron.job " not in cron or b"COPY cron.job_run_details " not in cron:
-                raise RuntimeError("Backup cron incompleto")
-            if re.search(rb'(?m)^COPY "?cron"?\.', data):
-                raise RuntimeError("CLI já inclui dados cron")
+            cron = sql(db, """
+                select format('select cron.schedule(%L, %L, %L);', jobname, schedule, command)
+                from cron.job order by jobid;
+            """).encode()
+            if not cron:
+                raise RuntimeError("Nenhum agendamento na origem")
             # Fresh Supabase projects apply default grants when creating public objects.
             # Reconstruct the three API roles' explicit ACLs from the source catalog.
             mark("backup dos privilégios de API")
@@ -286,7 +283,7 @@ def main():
             if sql(db, "select to_regclass('public.experience_sessions') is null;") != "t":
                 raise RuntimeError("Destino não está vazio")
             mark("psql transacional local")
-            script = b"\n".join([roles, schema, api_acl, b"SET session_replication_role = replica;", data, cron, history_schema, history])
+            script = b"\n".join([roles, schema, api_acl, b"SET session_replication_role = replica;", data, history_schema, history, b"SET session_replication_role = origin;", cron])
             run(["docker", "exec", "-i", db, "psql", "-X", "-U", "postgres", "-d", "postgres",
                  "--single-transaction", "-v", "ON_ERROR_STOP=1", "-f", "-"], data=script)
             mark("comparação integral pós-restauração")
