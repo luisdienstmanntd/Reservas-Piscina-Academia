@@ -98,3 +98,6 @@ O hotel aprovou titularidade exclusivamente por `stay_id` validado. Reservas de 
 - Próxima ação após comprovar isolamento dos dois projetos Vercel e seus gatilhos. Configurar proteção da main por acesso administrativo, publicar a branch e abrir PR draft somente após comprovação. Conferir CI do SHA publicado. Ver [roadmap](docs/homologacao/ROADMAP.md).
 
 - Verificação complementar: status históricos do GitHub apontam o segundo projeto para o escopo Vercel `luis-projects-009ade49`. O acesso direto ao painel retornou 404 na sessão atual. Solicitar acesso ao proprietário e confirmar domínio e controles nesse escopo.
+## H5 — recuperação no PR #69, 16/12/2026
+
+Base 498385e72608b1824e050e3177e445521e52e781. A execução 49695436598 registrou 12 diferenças lógicas. O ensaio identifica colunas sem divulgar valores e mantém a reprovação por qualquer diferença integral. Uma cópia física offline no runner sintético exige volume exclusivo, imagem e versão idênticas, SHA-256 e comparação do arquivo extraído. Após reinício, conferir inventário, privilégios, login, API, oito regressões e execução acelerada das três rotinas. Consultar o resultado do SHA no PR antes de decidir o aceite. Sem aprovação automática de ressalvas.

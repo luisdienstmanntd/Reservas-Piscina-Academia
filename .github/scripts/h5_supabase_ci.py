@@ -155,6 +155,7 @@ def main():
             code, rows = request(base, path, service)
             if code != 200 or len(rows) != 1:
                 raise RuntimeError("Leitura service_role falhou")
+            fixture = rows
             for token in (None, session["access_token"]):
                 mark("isolamento da API para anon e authenticated")
                 code, rows = request(base, path, anon, token=token)
@@ -274,7 +275,78 @@ def main():
             """
             api_acl = sql(db, acl_query).encode()
             mark("inventário de origem")
+            def fields():
+                result = {}
+                for table in ("_realtime.extensions", "_realtime.feature_flags", "cron.job",
+                              "cron.job_run_details", "storage.migrations", "supabase_functions.migrations",
+                              "_realtime.schema_migrations", "realtime.schema_migrations", "_realtime.tenants",
+                              "cron.jobid_seq", "cron.runid_seq"):
+                    result[table] = json.loads(sql(db, f"""
+                        select coalesce(jsonb_object_agg(k,h),'{{}}') from (
+                          select k, md5(jsonb_agg(v order by v)::text) h
+                          from {table} t cross join lateral jsonb_each(to_jsonb(t)) e(k,v)
+                          group by k) x;"""))
+                return result
+
+            def compare_fields(label):
+                for table, new in fields().items():
+                    old = original[table]
+                    changed = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+                    print(label, table, ",".join(changed) or "same-column-multisets", flush=True)
+
+            def cluster():
+                info = json.loads(run(["docker", "inspect", db]))[0]
+                folder = sql(db, "show data_directory")
+                mounts = [m for m in info["Mounts"] if m["Type"] == "volume"
+                          and (folder == m["Destination"] or folder.startswith(m["Destination"] + "/"))]
+                if len(mounts) != 1 or mounts[0]["Name"] != db or sql(db,
+                        "select count(*) from pg_tablespace where pg_tablespace_location(oid) <> '';") != "0":
+                    raise RuntimeError("Volume ou tablespace inesperado")
+                return info["Image"], sql(db, "show server_version_num")
+
             before = snapshot()
+            original = fields()
+            identity = None
+            archive = "h5-archive-" + run_id
+            run(["docker", "volume", "create", archive])
+
+            def offline(copy):
+                if cluster() != identity:
+                    raise RuntimeError("Imagem ou versao divergente")
+                mark("stop com volume persistente")
+                run(["supabase", "stop"], cwd=scratch)
+                mark("volume offline")
+                run(["docker", "volume", "inspect", db])
+                if run(["docker", "ps", "-q", "--filter", "volume=" + db]).strip():
+                    raise RuntimeError("Volume em uso")
+                mark("tar offline")
+                run(["docker", "run", "--rm", "--network", "none", "--user", "0",
+                     "-v", db + ":/cluster", "-v", archive + ":/backup",
+                     "--entrypoint", "sh", "ubuntu:24.04", "-ec",
+                     """cd /cluster
+                     test -z "$(find . -name postmaster.pid -print -quit)"
+                     test -n "$(find . -name PG_VERSION -print -quit)"
+                     test -z "$(find . -type l -print -quit)"
+                     """ + ("""tar -cpf /backup/cluster.tar .
+                     cd /backup
+                     sha256sum cluster.tar > checksum""" if copy else """
+                     (cd /backup && sha256sum -c checksum)
+                     mkdir /previous
+                     find . -mindepth 1 -maxdepth 1 -exec mv -t /previous -- {} +
+                     tar -xpf /backup/cluster.tar
+                     tar -df /backup/cluster.tar""")])
+                mark("reinicio do cluster")
+                run(["supabase", "start"], cwd=scratch)
+                if cluster() != identity:
+                    raise RuntimeError("Cluster incompativel")
+
+            mark("backup fisico offline")
+            try:
+                identity = cluster()
+                offline(True)
+            except RuntimeError:
+                print("physical backup unavailable", STEP, flush=True)
+                identity = None
             mark("novo Supabase local sem migrations da aplicação")
             run(["supabase", "stop", "--no-backup"], cwd=scratch)
             (sb / "migrations").rename(scratch / "source-migrations")
@@ -302,9 +374,59 @@ def main():
                     errors.insert(0, key)
             if sql(db, "select count(*) from public.experience_sessions where day='2099-01-01';") != "1":
                 errors.insert(0, "fixture")
+            for item in errors:
+                print("H5 diff", item, flush=True)
+            compare_fields("logical")
+            STAGE = "recuperacao fisica"
+            mark("restauracao offline e conferencia SHA256")
+            if identity is None:
+                raise RuntimeError("Backup fisico indisponivel")
+            offline(False)
+            mark("inventario fisico")
+            restored = snapshot()
+            compare_fields("physical")
+            different = [k for k in before.keys() | restored.keys() if before.get(k) != restored.get(k)]
+            for key in different:
+                print("physical diff", str(key)[:160], flush=True)
+            if sql(db, acl_query).encode() != api_acl:
+                raise RuntimeError("ACL fisica divergente")
+            print("physical differences", len(different), flush=True)
+            mark("login restaurado e API")
+            code, login = request(base, "/auth/v1/token?grant_type=password", anon, body={
+                "email": "h5-ci@example.com", "password": "Synthetic-H5-ci-Only-42!"})
+            if code != 200 or not login.get("access_token") or login["user"]["id"] != session["user"]["id"]:
+                raise RuntimeError("Login restaurado divergente")
+            if request(base, path, service) != (200, fixture):
+                raise RuntimeError("Fixture divergente")
+            for token in (None, login["access_token"]):
+                code, rows = request(base, path, anon, token=token)
+                if code not in (401, 403) and not (code == 200 and rows == []):
+                    raise RuntimeError("Isolamento divergente")
+            print("physical Auth/API OK", flush=True)
+            for file in files:
+                mark("physical " + file.name)
+                run(["docker", "exec", "-i", db, "psql", "-X", "-U", "postgres",
+                     "-d", "postgres", "-v", "ON_ERROR_STOP=1"], data=file.read_bytes())
+                print(STEP, "OK", flush=True)
+            mark("cron restaurado")
+            if before["cron_definitions"] != restored["cron_definitions"]:
+                raise RuntimeError("Definicoes divergentes")
+            ids = sql(db, """select cron.schedule('probe-' || jobname, '* * * * *', command)
+                from cron.job where active and username=current_user and database=current_database()
+                and jobname in ('lgpd_anonymize_reservations','clear_stay_guest_contact','cleanup_orphan_stays');""").split()
+            if len(ids) != 3 or not all(i.isdigit() for i in ids):
+                raise RuntimeError("Inventario cron divergente")
+            for _ in range(90):
+                if sql(db, f"""select count(distinct jobid) from cron.job_run_details
+                        where jobid in ({','.join(ids)}) and status='succeeded';""") == "3":
+                    break
+                time.sleep(2)
+            else:
+                raise RuntimeError("Cron restaurado sem tres sucessos")
+            print("physical cron 3/3 OK", flush=True)
+            if different:
+                raise RuntimeError("Divergencias fisicas")
             if errors:
-                for item in errors:
-                    print("H5 diff", item, flush=True)
                 raise RuntimeError(f"{len(errors)} divergências após restauração")
             print("H5: 32 migrations, 8 regressões SQL, Auth/API, cron e restauração do banco aprovados.")
         finally:
