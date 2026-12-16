@@ -226,6 +226,7 @@ def main():
             schema = backup("schema")
             data = backup("data", "--data-only", "--use-copy", "-x", "storage.buckets_vectors",
                           "-x", "storage.vector_indexes")
+            history_schema = backup("history_schema", "--schema", "supabase_migrations")
             history = backup("history", "--schema", "supabase_migrations", "--data-only", "--use-copy")
             mark("inventário de origem")
             before = snapshot()
@@ -236,10 +237,8 @@ def main():
             run(["supabase", "start"], cwd=scratch)
             if sql(db, "select to_regclass('public.experience_sessions') is null;") != "t":
                 raise RuntimeError("Destino não está vazio")
-            if sql(db, "select to_regclass('supabase_migrations.schema_migrations') is null;") == "t":
-                raise RuntimeError("CLI não inicializou histórico vazio")
             mark("psql transacional local")
-            script = b"\n".join([roles, schema, b"SET session_replication_role = replica;", data, history])
+            script = b"\n".join([roles, schema, b"SET session_replication_role = replica;", data, history_schema, history])
             run(["docker", "exec", "-i", db, "psql", "-X", "-U", "postgres", "-d", "postgres",
                  "--single-transaction", "-v", "ON_ERROR_STOP=1", "-f", "-"], data=script)
             mark("comparação integral pós-restauração")
