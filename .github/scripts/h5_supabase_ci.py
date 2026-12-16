@@ -65,8 +65,7 @@ def run(args, *, cwd=None, data=None):
 
 
 def sql(container, query):
-    socket = ["-h", "/tmp"] if container.startswith("h5-restore-") else []
-    return run(["docker", "exec", "-i", container, "psql", "-X", *socket, "-U",
+    return run(["docker", "exec", "-i", container, "psql", "-X", "-U",
                 "postgres", "-d", "postgres", "-At", "-v", "ON_ERROR_STOP=1"],
                data=query.encode()).decode().strip()
 
@@ -100,7 +99,6 @@ def main():
     run_id = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
     project = "h5-" + run_id
     db = "supabase_db_" + project
-    restore = "h5-restore-" + run_id
     with tempfile.TemporaryDirectory(prefix="h5-supabase-") as tmp:
         scratch = Path(tmp)
         sb = scratch / "supabase"
@@ -180,200 +178,90 @@ def main():
                 sql(db, "select cron.unschedule('h5-ci-probe'); drop table public.h5_ci_cron_probe;")
 
             STAGE = "restauração integral do banco"
-            # Novo cluster, sem rede. Nenhum dump é enviado como artefato.
-            mark("identificação da imagem PostgreSQL")
-            image = run(["docker", "inspect", "-f", "{{.Config.Image}}", db]).decode().strip()
-            mark("configuração PostgreSQL")
-            preload = sql(db, "show shared_preload_libraries;")
-            mark("backup sintético de papéis")
-            globals_sql = run(["docker", "exec", db, "pg_dumpall", "-U", "postgres",
-                               "--globals-only", "--no-role-passwords"])
-            postgres_role_sql = []
-            filtered_globals = []
-            membership_entries = []
-            for line in globals_sql.splitlines(keepends=True):
-                # A CLI creates this login role only to access its local stack. Its
-                # GRANTED BY supabase_admin membership is intentionally nonportable.
-                if re.search(rb'(?i)\bcli_login_postgres\b', line):
+            def role_fingerprint(container):
+                return sql(container, """select coalesce(jsonb_agg(
+                    jsonb_build_array(rolname, rolsuper, rolinherit, rolcreaterole,
+                      rolcreatedb, rolcanlogin, rolreplication, rolconnlimit,
+                      rolbypassrls, rolconfig)
+                    order by rolname)::text, '[]')
+                    from pg_roles where rolname <> 'cli_login_postgres';""")
+            def membership_fingerprint(container):
+                return sql(container, """select coalesce(jsonb_agg(
+                    jsonb_build_array(r.rolname, m.rolname, am.grantor::regrole::text,
+                      am.admin_option, am.inherit_option, am.set_option)
+                    order by r.rolname, m.rolname, am.grantor::regrole::text,
+                      am.admin_option, am.inherit_option, am.set_option)::text, '[]')
+                    from pg_auth_members am
+                    join pg_roles r on r.oid = am.roleid
+                    join pg_roles m on m.oid = am.member
+                    where r.rolname <> 'cli_login_postgres'
+                      and m.rolname <> 'cli_login_postgres';""")
+
+            # https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore
+            def backup(name, *flags):
+                mark("supabase db dump local " + name)
+                path = scratch / (name + ".sql")
+                run(["supabase", "db", "dump", "--local", "-f", str(path), *flags], cwd=scratch)
+                return path.read_bytes()
+
+            def snapshot():
+                result = {"roles": role_fingerprint(db), "memberships": membership_fingerprint(db),
+                          "cron": sql(db, "select jsonb_agg(to_jsonb(j) order by jobid) from cron.job j;"),
+                          "auth": sql(db, "select count(*) from auth.users;")}
+                for kind in ("schema", "data"):
+                    raw = run(["docker", "exec", db, "pg_dump", "-U", "postgres",
+                               "--" + kind + "-only", "postgres"])
+                    raw = re.sub(rb"(?m)^\\(?:un)?restrict .*\r?\n", b"", raw)
+                    # Object order can depend on OIDs. Keep every section and duplicate.
+                    sections = {}
+                    for part in re.split(rb"(?m)(?=^--\n-- (?:Data for )?Name: )", raw):
+                        header = part.split(b"\n", 2)[1] if part.startswith(b"--\n-- ") else b""
+                        key = (kind, header)
+                        sections.setdefault(key, []).append(hashlib.sha256(part).digest())
+                    result.update({key: sorted(values) for key, values in sections.items()})
+                return result
+
+            roles = backup("roles", "--role-only")
+            roles = re.sub(rb'(?im)^GRANT "postgres" TO "cli_login_postgres" WITH INHERIT FALSE GRANTED BY "supabase_admin";\r?$', b'', roles)
+            schema = backup("schema")
+            data = backup("data", "--data-only", "--use-copy", "-x", "storage.buckets_vectors",
+                          "-x", "storage.vector_indexes")
+            history = backup("history", "--schema", "supabase_migrations", "--data-only", "--use-copy")
+            mark("inventário de origem")
+            before = snapshot()
+            mark("novo Supabase local sem migrations da aplicação")
+            run(["supabase", "stop", "--no-backup"], cwd=scratch)
+            (sb / "migrations").rename(scratch / "source-migrations")
+            (sb / "migrations").mkdir()
+            run(["supabase", "start"], cwd=scratch)
+            if sql(db, "select to_regclass('public.experience_sessions') is null;") != "t":
+                raise RuntimeError("Destino não está vazio")
+            if sql(db, "select to_regclass('supabase_migrations.schema_migrations') is null;") == "t":
+                raise RuntimeError("CLI não inicializou histórico vazio")
+            mark("psql transacional local")
+            script = b"\n".join([roles, schema, b"SET session_replication_role = replica;", data, history])
+            run(["docker", "exec", "-i", db, "psql", "-X", "-U", "postgres", "-d", "postgres",
+                 "--single-transaction", "-v", "ON_ERROR_STOP=1", "-f", "-"], data=script)
+            mark("comparação integral pós-restauração")
+            after = snapshot()
+            errors = []
+            for key in sorted(before.keys() | after.keys(), key=str):
+                if before.get(key) == after.get(key):
                     continue
-                if re.match(rb'(?i)^CREATE ROLE (?:"postgres"|postgres)(?:\s|;)', line):
-                    continue
-                if re.match(rb'(?i)^ALTER ROLE (?:"postgres"|postgres)(?:\s|;)', line):
-                    postgres_role_sql.append(line)
-                    continue
-                membership = re.match(
-                    rb'(?is)^\s*GRANT\s+(?:"([^"\r\n]+)"|([^\s,;]+))\s+TO\s+'
-                    rb'(?:"([^"\r\n]+)"|([^\s,;]+))(.*?)\s*;\s*$', line)
-                if membership:
-                    role = (membership.group(1) or membership.group(2)).decode()
-                    member = (membership.group(3) or membership.group(4)).decode()
-                    options = membership.group(5)
-                    grantor_match = re.search(
-                        rb'(?i)\bGRANTED BY\s+(?:"([^"\r\n]+)"|([^\s;]+))', options)
-                    grantor = ((grantor_match.group(1) or grantor_match.group(2)).decode()
-                               if grantor_match else "postgres")
-                    if grantor == "supabase_admin":
-                        # Supabase does not let postgres impersonate supabase_admin.
-                        # Re-create the same membership/options as postgres; only
-                        # grantor metadata changes, not effective permissions.
-                        line = re.sub(
-                            rb'(?i)\s+GRANTED BY\s+(?:"supabase_admin"|supabase_admin)(?=\s*;)',
-                            b"", line)
-                        grantor = "postgres"
-                    admin_option = bool(re.search(
-                        rb'(?i)\bWITH\s+ADMIN\s+OPTION\b|\bADMIN\s+TRUE\b', options))
-                    membership_entries.append((role, member, grantor, admin_option, line))
-                    continue
-                filtered_globals.append(line)
-            globals_sql = b"".join(filtered_globals)
-            mark("backup sintético da base")
-            dump = run(["docker", "exec", db, "pg_dump", "-U", "postgres", "-Fc", "postgres"])
-            mark("inicialização do cluster de restauração")
-            run(["docker", "run", "-d", "--name", restore, "--network", "none",
-                 "--user", "postgres", "--entrypoint", "sh", image, "-c",
-                 'set -eu; initdb -D /tmp/h5data -A trust -U postgres >/dev/null; '
-                 'exec postgres -D /tmp/h5data -c listen_addresses= '
-                 '-c unix_socket_directories=/tmp -c shared_preload_libraries="$1" '
-                 '-c cron.database_name=postgres -c cron.launch_active_jobs=off',
-                 "sh", preload])
-            try:
-                mark("espera do cluster de restauração")
-                for _ in range(60):
-                    try:
-                        sql(restore, "select 1;")
-                        break
-                    except RuntimeError:
-                        time.sleep(2)
+                if isinstance(key, tuple):
+                    # Only object metadata from pg_dump headers. Never emit rows or SQL.
+                    label = key[0] + " " + key[1].decode("utf8", "replace").split("; Owner:")[0]
+                    errors.append(label[:100])
                 else:
-                    raise RuntimeError("Cluster de restauração indisponível")
-                mark("restauração dos papéis e permissões globais")
-                run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
-                     "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"], data=globals_sql)
-                if membership_entries:
-                    pending = membership_entries.copy()
-                    ordered = []
-                    admin_memberships = set()
-                    while pending:
-                        index = next((i for i, entry in enumerate(pending)
-                                      if entry[2] == "postgres" or
-                                      (entry[0], entry[2]) in admin_memberships), None)
-                        if index is None:
-                            raise RuntimeError("Grantor sem ADMIN OPTION restaurável no grafo de papéis")
-                        entry = pending.pop(index)
-                        ordered.append(entry)
-                        if entry[3]:
-                            admin_memberships.add((entry[0], entry[1]))
-                    role_grants = bytearray()
-                    for entry in ordered:
-                        if entry[2] != "postgres":
-                            grantor = entry[2].replace('"', '""').encode()
-                            role_grants.extend(b'SET SESSION AUTHORIZATION "' + grantor + b'";\n')
-                        role_grants.extend(entry[4])
-                        if entry[2] != "postgres":
-                            role_grants.extend(b"RESET SESSION AUTHORIZATION;\n")
-                    mark("restauração topológica das associações e grantors")
-                    run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
-                         "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"],
-                        data=bytes(role_grants))
-                # initdb supplies the empty public schema; retain it because the
-                # portable dump contains application objects but not its bootstrap DDL.
-                mark("preparação do schema público descartável")
-                mark("restauração da base, ACLs e objetos")
-                run(["docker", "exec", "-i", restore, "pg_restore", "-h", "/tmp", "-U", "postgres",
-                     "-d", "postgres", "--exit-on-error"], data=dump)
-                # Inclui objetos, ACLs e dados dos schemas de aplicação e serviços.
-                def schema_dump(container):
-                    socket = ["-h", "/tmp"] if container == restore else []
-                    raw = run(["docker", "exec", container, "pg_dump", *socket, "-U", "postgres",
-                               "--schema-only", "postgres"])
-                    raw = re.sub(rb"(?m)^\\(?:un)?restrict .*\r?\n", b"", raw)
-                    return raw
-                def schema_summary(raw):
-                    lines = raw.decode("utf-8", "replace").splitlines()
-                    return {
-                        "lines": len(lines),
-                        "create": sum(bool(re.match(r"^CREATE\s", line, re.I)) for line in lines),
-                        "grant": sum(bool(re.match(r"^\s*(?:GRANT|REVOKE)\b", line, re.I)) for line in lines),
-                        "owner": sum(" OWNER TO " in line.upper() for line in lines),
-                        "default_acl": sum("ALTER DEFAULT PRIVILEGES" in line.upper() for line in lines),
-                        "comment": sum(bool(re.match(r"^COMMENT ON ", line, re.I)) for line in lines),
-                    }
-                mark("comparação do schema e privilégios restaurados")
-                source_schema, restored_schema = schema_dump(db), schema_dump(restore)
-                if source_schema != restored_schema:
-                    source_summary, restored_summary = schema_summary(source_schema), schema_summary(restored_schema)
-                    differences = [f"{key}:{source_summary[key]}->{restored_summary[key]}"
-                                   for key in source_summary if source_summary[key] != restored_summary[key]]
-                    def grant_classes(raw):
-                        result = {}
-                        for line in raw.decode("utf-8", "replace").splitlines():
-                            if not re.match(r"^\s*GRANT\b", line, re.I):
-                                continue
-                            match = re.match(r"(?i)^\s*GRANT\s+.+?\s+ON\s+(ALL\s+)?([A-Z ]+?)\s+", line)
-                            category = ("ON_" + ("ALL_" if match.group(1) else "") +
-                                        re.sub(r"\s+", "_", match.group(2))) if match else "ROLE_OR_OTHER"
-                            result[category] = result.get(category, 0) + 1
-                        return result
-                    source_grants, restored_grants = grant_classes(source_schema), grant_classes(restored_schema)
-                    grant_differences = [f"acl_{key}:{source_grants.get(key, 0)}->{restored_grants.get(key, 0)}"
-                                         for key in sorted(source_grants.keys() | restored_grants.keys())
-                                         if source_grants.get(key, 0) != restored_grants.get(key, 0)]
-                    differences.extend(grant_differences[:12])
-                    detail = ",".join(differences) if differences else "SQL definitions differ"
-                    raise RuntimeError("Schema/permissões divergentes (" + detail + ")")
-                def data_fingerprint(container):
-                    socket = ["-h", "/tmp"] if container == restore else []
-                    raw = run(["docker", "exec", container, "pg_dump", *socket,
-                               "-U", "postgres", "--data-only", "postgres"])
-                    raw = re.sub(rb"(?m)^\\(?:un)?restrict .*\r?\n", b"", raw)
-                    return hashlib.sha256(raw).hexdigest()
-                mark("comparação dos dados restaurados")
-                if data_fingerprint(db) != data_fingerprint(restore):
-                    raise RuntimeError("Dados divergentes após restauração")
-                mark("comparação da tabela Auth restaurada")
-                if sql(restore, "select count(*) from auth.users;") != sql(db, "select count(*) from auth.users;"):
-                    raise RuntimeError("Dados Auth divergentes")
-                mark("verificação dos dados sintéticos restaurados")
-                if sql(restore, "select count(*) from public.experience_sessions where day='2099-01-01';") != "1":
-                    raise RuntimeError("Dados de aplicação divergentes")
-                # O papel-alvo pode perder CREATEROLE ou SUPERUSER. Aplicá-lo após
-                # a restauração e as comparações para preservar o poder administrativo
-                # usado temporariamente pelo processo de recuperação.
-                mark("restauração final dos atributos dos papéis grantors")
-                if postgres_role_sql:
-                    run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
-                         "-d", "postgres", "-v", "ON_ERROR_STOP=1"],
-                        data=b"".join(postgres_role_sql))
-                def role_fingerprint(container):
-                    socket = ["-h", "/tmp"] if container == restore else []
-                    return sql(container, """select coalesce(jsonb_agg(
-                        jsonb_build_array(rolname, rolsuper, rolinherit, rolcreaterole,
-                          rolcreatedb, rolcanlogin, rolreplication, rolconnlimit,
-                          rolbypassrls, rolconfig)
-                        order by rolname)::text, '[]')
-                        from pg_roles where rolname <> 'cli_login_postgres';""")
-                mark("comparação dos atributos dos papéis restaurados")
-                if role_fingerprint(db) != role_fingerprint(restore):
-                    raise RuntimeError("Atributos de papéis divergentes após restauração")
-                def membership_fingerprint(container):
-                    return sql(container, """select coalesce(jsonb_agg(
-                        jsonb_build_array(r.rolname, m.rolname,
-                          am.admin_option, am.inherit_option, am.set_option)
-                        order by r.rolname, m.rolname,
-                          am.admin_option, am.inherit_option, am.set_option)::text, '[]')
-                        from pg_auth_members am
-                        join pg_roles r on r.oid = am.roleid
-                        join pg_roles m on m.oid = am.member
-                        where r.rolname <> 'cli_login_postgres'
-                          and m.rolname <> 'cli_login_postgres';""")
-                mark("comparação dos vínculos de papéis restaurados")
-                if membership_fingerprint(db) != membership_fingerprint(restore):
-                    raise RuntimeError("Vínculos de papéis divergentes após restauração")
-            finally:
-                subprocess.run(["docker", "rm", "-f", restore], capture_output=True)
+                    errors.insert(0, key)
+            if sql(db, "select count(*) from public.experience_sessions where day='2099-01-01';") != "1":
+                errors.insert(0, "fixture")
+            if errors:
+                for item in errors[:30]:
+                    print("H5 diff", item, flush=True)
+                raise RuntimeError(f"{len(errors)} divergências após restauração")
             print("H5: 32 migrations, 8 regressões SQL, Auth/API, cron e restauração do banco aprovados.")
         finally:
-            subprocess.run(["docker", "rm", "-f", restore], capture_output=True)
             subprocess.run(["supabase", "stop", "--no-backup"], cwd=scratch, capture_output=True)
 
 
