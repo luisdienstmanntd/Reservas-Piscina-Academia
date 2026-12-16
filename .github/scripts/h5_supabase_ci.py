@@ -190,6 +190,7 @@ def main():
                                "--globals-only", "--no-role-passwords"])
             postgres_role_sql = []
             filtered_globals = []
+            membership_entries = []
             for line in globals_sql.splitlines(keepends=True):
                 # A CLI creates this login role only to access its local stack. Its
                 # GRANTED BY supabase_admin membership is intentionally nonportable.
@@ -199,6 +200,21 @@ def main():
                     continue
                 if re.match(rb'(?i)^ALTER ROLE (?:"postgres"|postgres)(?:\s|;)', line):
                     postgres_role_sql.append(line)
+                    continue
+                membership = re.match(
+                    rb'(?is)^\s*GRANT\s+(?:"([^"\r\n]+)"|([^\s,;]+))\s+TO\s+'
+                    rb'(?:"([^"\r\n]+)"|([^\s,;]+))(.*?)\s*;\s*$', line)
+                if membership:
+                    role = (membership.group(1) or membership.group(2)).decode()
+                    member = (membership.group(3) or membership.group(4)).decode()
+                    options = membership.group(5)
+                    grantor_match = re.search(
+                        rb'(?i)\bGRANTED BY\s+(?:"([^"\r\n]+)"|([^\s;]+))', options)
+                    grantor = ((grantor_match.group(1) or grantor_match.group(2)).decode()
+                               if grantor_match else "postgres")
+                    admin_option = bool(re.search(
+                        rb'(?i)\bWITH\s+ADMIN\s+OPTION\b|\bADMIN\s+TRUE\b', options))
+                    membership_entries.append((role, member, grantor, admin_option, line))
                     continue
                 filtered_globals.append(line)
             globals_sql = b"".join(filtered_globals)
@@ -225,6 +241,27 @@ def main():
                 mark("restauração dos papéis e permissões globais")
                 run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                      "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"], data=globals_sql)
+                if membership_entries:
+                    superusers = set(sql(db, "select rolname from pg_roles where rolsuper;").splitlines())
+                    # The isolated restore cluster bootstraps postgres as superuser;
+                    # its candidate attributes are applied after all restoration work.
+                    superusers.add("postgres")
+                    pending_memberships = membership_entries.copy()
+                    ordered_memberships = []
+                    admin_memberships = set()
+                    while pending_memberships:
+                        index = next((i for i, entry in enumerate(pending_memberships)
+                                      if entry[2] in superusers or (entry[0], entry[2]) in admin_memberships), None)
+                        if index is None:
+                            raise RuntimeError("Não foi possível ordenar as associações administrativas")
+                        entry = pending_memberships.pop(index)
+                        ordered_memberships.append(entry[4])
+                        if entry[3]:
+                            admin_memberships.add((entry[0], entry[1]))
+                    mark("restauração ordenada das associações de papéis")
+                    run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
+                         "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"],
+                        data=b"".join(ordered_memberships))
                 mark("preparação do schema público descartável")
                 sql(restore, "drop schema if exists public cascade;")
                 mark("restauração da base, ACLs e objetos")
@@ -304,3 +341,4 @@ if __name__ == "__main__":
         detail = str(error) if isinstance(error, RuntimeError) else type(error).__name__
         raise SystemExit("H5: falha em " + STAGE + " / " + STEP + " (" +
                          detail + "); homologação pendente.")
+
