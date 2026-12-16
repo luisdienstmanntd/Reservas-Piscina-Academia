@@ -266,7 +266,7 @@ def main():
                     mark("restauração ordenada das associações de papéis")
                     run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                          "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"],
-                        data=b"".join(ordered_memberships))
+                        data=bytes(ordered_memberships))
                 mark("preparação do schema público descartável")
                 sql(restore, "drop schema if exists public cascade;")
                 mark("restauração da base, ACLs e objetos")
