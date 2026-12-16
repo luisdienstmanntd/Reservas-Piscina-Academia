@@ -212,6 +212,14 @@ def main():
                         rb'(?i)\bGRANTED BY\s+(?:"([^"\r\n]+)"|([^\s;]+))', options)
                     grantor = ((grantor_match.group(1) or grantor_match.group(2)).decode()
                                if grantor_match else "postgres")
+                    if grantor == "supabase_admin":
+                        # Supabase does not let postgres impersonate supabase_admin.
+                        # Re-create the same membership/options as postgres; only
+                        # grantor metadata changes, not effective permissions.
+                        line = re.sub(
+                            rb'(?i)\s+GRANTED BY\s+(?:"supabase_admin"|supabase_admin)(?=\s*;)',
+                            b"", line)
+                        grantor = "postgres"
                     admin_option = bool(re.search(
                         rb'(?i)\bWITH\s+ADMIN\s+OPTION\b|\bADMIN\s+TRUE\b', options))
                     membership_entries.append((role, member, grantor, admin_option, line))
@@ -318,13 +326,13 @@ def main():
                     raise RuntimeError("Atributos de papéis divergentes após restauração")
                 def membership_fingerprint(container):
                     return sql(container, """select coalesce(jsonb_agg(
-                        jsonb_build_array(r.rolname, m.rolname, g.rolname,
+                        jsonb_build_array(r.rolname, m.rolname,
                           am.admin_option, am.inherit_option, am.set_option)
-                        order by r.rolname, m.rolname, g.rolname)::text, '[]')
+                        order by r.rolname, m.rolname,
+                          am.admin_option, am.inherit_option, am.set_option)::text, '[]')
                         from pg_auth_members am
                         join pg_roles r on r.oid = am.roleid
                         join pg_roles m on m.oid = am.member
-                        join pg_roles g on g.oid = am.grantor
                         where r.rolname <> 'cli_login_postgres'
                           and m.rolname <> 'cli_login_postgres';""")
                 mark("comparação dos vínculos de papéis restaurados")
