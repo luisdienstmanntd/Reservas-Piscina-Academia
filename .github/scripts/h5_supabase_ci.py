@@ -23,13 +23,33 @@ def mark(step):
 
 
 def safe_error(stderr):
-    for line in stderr.decode("utf-8", "replace").splitlines():
+    lines = stderr.decode("utf-8", "replace").splitlines()
+    for index, line in enumerate(lines):
         match = re.search(r"\b(?:ERROR|FATAL):\s*(.*)", line)
         if match:
             message = match.group(1)
             message = re.sub(
                 r"(?i)\b(password|token|secret|service_role_key)\b(?:\s*[:=]\s*|\s+)\S+",
                 r"\1=[redacted]", message)
+            # Report only SQL command kind and role identifiers, never raw SQL.
+            for context in lines[index + 1:index + 5]:
+                statement = re.search(r"(?:LINE\s+\d+:|STATEMENT:)\s*(.*)", context)
+                if not statement:
+                    continue
+                sql_line = statement.group(1).split(";", 1)[0]
+                role_grant = re.search(
+                    r'(?i)^\s*GRANT\s+(?:"([^"\r\n]+)"|([\w]+))\s+TO\s+'
+                    r'(?:"([^"\r\n]+)"|([\w]+)).*?\bGRANTED BY\s+'
+                    r'(?:"([^"\r\n]+)"|([\w]+))\s*$', sql_line)
+                if role_grant:
+                    granted_role = role_grant.group(1) or role_grant.group(2)
+                    member = role_grant.group(3) or role_grant.group(4)
+                    grantor = role_grant.group(5) or role_grant.group(6)
+                    message += (f"; role membership role={granted_role}, "
+                                f"member={member}, grantor={grantor}")
+                elif re.match(r"(?i)^\s*(?:GRANT|REVOKE)\b", sql_line):
+                    message += "; failed SQL command=GRANT/REVOKE"
+                break
             return message[:240]
     return ""
 
@@ -204,7 +224,7 @@ def main():
                     raise RuntimeError("Cluster de restauração indisponível")
                 mark("restauração dos papéis e permissões globais")
                 run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
-                     "-d", "postgres", "-v", "ON_ERROR_STOP=1"], data=globals_sql)
+                     "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"], data=globals_sql)
                 mark("preparação do schema público descartável")
                 sql(restore, "drop schema if exists public cascade;")
                 mark("restauração da base, ACLs e objetos")
