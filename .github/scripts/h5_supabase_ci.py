@@ -304,6 +304,21 @@ def main():
                     source_summary, restored_summary = schema_summary(source_schema), schema_summary(restored_schema)
                     differences = [f"{key}:{source_summary[key]}->{restored_summary[key]}"
                                    for key in source_summary if source_summary[key] != restored_summary[key]]
+                    def grant_classes(raw):
+                        result = {}
+                        for line in raw.decode("utf-8", "replace").splitlines():
+                            if not re.match(r"^\s*GRANT\b", line, re.I):
+                                continue
+                            match = re.match(r"(?i)^\s*GRANT\s+.+?\s+ON\s+(ALL\s+)?([A-Z ]+?)\s+", line)
+                            category = ("ON_" + ("ALL_" if match.group(1) else "") +
+                                        re.sub(r"\s+", "_", match.group(2))) if match else "ROLE_OR_OTHER"
+                            result[category] = result.get(category, 0) + 1
+                        return result
+                    source_grants, restored_grants = grant_classes(source_schema), grant_classes(restored_schema)
+                    grant_differences = [f"acl_{key}:{source_grants.get(key, 0)}->{restored_grants.get(key, 0)}"
+                                         for key in sorted(source_grants.keys() | restored_grants.keys())
+                                         if source_grants.get(key, 0) != restored_grants.get(key, 0)]
+                    differences.extend(grant_differences[:12])
                     detail = ",".join(differences) if differences else "SQL definitions differ"
                     raise RuntimeError("Schema/permissões divergentes (" + detail + ")")
                 def data_fingerprint(container):
