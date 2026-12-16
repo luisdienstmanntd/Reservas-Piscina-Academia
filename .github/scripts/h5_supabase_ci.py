@@ -168,9 +168,16 @@ def main():
             mark("backup sintético de papéis")
             globals_sql = run(["docker", "exec", db, "pg_dumpall", "-U", "postgres",
                                "--globals-only", "--no-role-passwords"])
-            globals_sql = re.sub(
-                rb'(?im)^CREATE ROLE (?:"postgres"|postgres)[^;\r\n]*;[ \t]*\r?\n',
-                b"", globals_sql)
+            postgres_role_sql = []
+            filtered_globals = []
+            for line in globals_sql.splitlines(keepends=True):
+                if re.match(rb'(?i)^CREATE ROLE (?:"postgres"|postgres)(?:\s|;)', line):
+                    continue
+                if re.match(rb'(?i)^ALTER ROLE (?:"postgres"|postgres)(?:\s|;)', line):
+                    postgres_role_sql.append(line)
+                    continue
+                filtered_globals.append(line)
+            globals_sql = b"".join(filtered_globals)
             mark("backup sintético da base")
             dump = run(["docker", "exec", db, "pg_dump", "-U", "postgres", "-Fc", "postgres"])
             mark("inicialização do cluster de restauração")
@@ -224,6 +231,14 @@ def main():
                 mark("verificação dos dados sintéticos restaurados")
                 if sql(restore, "select count(*) from public.experience_sessions where day='2099-01-01';") != "1":
                     raise RuntimeError("Dados de aplicação divergentes")
+                # O papel-alvo pode perder CREATEROLE ou SUPERUSER. Aplicá-lo após
+                # a restauração e as comparações para preservar o poder administrativo
+                # usado temporariamente pelo processo de recuperação.
+                mark("restauração final dos atributos do papel postgres")
+                if postgres_role_sql:
+                    run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
+                         "-d", "postgres", "-v", "ON_ERROR_STOP=1"],
+                        data=b"".join(postgres_role_sql))
             finally:
                 subprocess.run(["docker", "rm", "-f", restore], capture_output=True)
             print("H5: 32 migrations, 8 regressões SQL, Auth/API, cron e restauração do banco aprovados.")
