@@ -171,6 +171,10 @@ def main():
             postgres_role_sql = []
             filtered_globals = []
             for line in globals_sql.splitlines(keepends=True):
+                # A CLI creates this login role only to access its local stack. Its
+                # GRANTED BY supabase_admin membership is intentionally nonportable.
+                if re.search(rb'(?i)\bcli_login_postgres\b', line):
+                    continue
                 if re.match(rb'(?i)^CREATE ROLE (?:"postgres"|postgres)(?:\s|;)', line):
                     continue
                 if re.match(rb'(?i)^ALTER ROLE (?:"postgres"|postgres)(?:\s|;)', line):
@@ -239,6 +243,31 @@ def main():
                     run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                          "-d", "postgres", "-v", "ON_ERROR_STOP=1"],
                         data=b"".join(postgres_role_sql))
+                def role_fingerprint(container):
+                    socket = ["-h", "/tmp"] if container == restore else []
+                    return sql(container, """select coalesce(jsonb_agg(
+                        jsonb_build_array(rolname, rolsuper, rolinherit, rolcreaterole,
+                          rolcreatedb, rolcanlogin, rolreplication, rolconnlimit,
+                          rolbypassrls, rolconfig)
+                        order by rolname)::text, '[]')
+                        from pg_roles where rolname <> 'cli_login_postgres';""")
+                mark("comparação dos atributos dos papéis restaurados")
+                if role_fingerprint(db) != role_fingerprint(restore):
+                    raise RuntimeError("Atributos de papéis divergentes após restauração")
+                def membership_fingerprint(container):
+                    return sql(container, """select coalesce(jsonb_agg(
+                        jsonb_build_array(r.rolname, m.rolname, g.rolname,
+                          am.admin_option, am.inherit_option, am.set_option)
+                        order by r.rolname, m.rolname, g.rolname)::text, '[]')
+                        from pg_auth_members am
+                        join pg_roles r on r.oid = am.roleid
+                        join pg_roles m on m.oid = am.member
+                        join pg_roles g on g.oid = am.grantor
+                        where r.rolname <> 'cli_login_postgres'
+                          and m.rolname <> 'cli_login_postgres';""")
+                mark("comparação dos vínculos de papéis restaurados")
+                if membership_fingerprint(db) != membership_fingerprint(restore):
+                    raise RuntimeError("Vínculos de papéis divergentes após restauração")
             finally:
                 subprocess.run(["docker", "rm", "-f", restore], capture_output=True)
             print("H5: 32 migrations, 8 regressões SQL, Auth/API, cron e restauração do banco aprovados.")
