@@ -343,6 +343,7 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         # Não imprimir saídas do CLI, dumps, chaves ou respostas de autenticação.
-        detail = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+        detail = (str(error)[:160] if isinstance(error, (RuntimeError, TypeError))
+                  else type(error).__name__)
         raise SystemExit("H5: falha em " + STAGE + " / " + STEP + " (" +
                          detail + "); homologação pendente.")
