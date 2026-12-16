@@ -242,50 +242,31 @@ def main():
                 run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                      "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"], data=globals_sql)
                 if membership_entries:
-                    # Bootstrap grants from postgres first so managed grantors receive
-                    # their ADMIN OPTION prerequisites before their GRANTED BY rows.
-                    postgres_grants = [entry for entry in membership_entries if entry[2] == "postgres"]
-                    admin_by_postgres = {(entry[0], entry[1]) for entry in postgres_grants if entry[3]}
-                    mark("restauração das associações concedidas por postgres")
-                    run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
-                         "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"],
-                        data=b"".join(entry[4] for entry in postgres_grants))
-                    required_admin = {(entry[0], entry[2]) for entry in membership_entries
-                                      if entry[2] != "postgres"}
-                    temporary_admin = required_admin - admin_by_postgres
-                    temporary_grants = bytearray()
-                    for role, grantor in sorted(temporary_admin):
-                        role_sql = '"' + role.replace('"', '""') + '"'
-                        grantor_sql = '"' + grantor.replace('"', '""') + '"'
-                        temporary_grants.extend(
-                            f"GRANT {role_sql} TO {grantor_sql} WITH ADMIN OPTION;\n".encode())
-                    mark("pré-requisitos temporários de ADMIN OPTION no cluster descartável")
-                    run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
-                         "-d", "postgres", "-v", "ON_ERROR_STOP=1"], data=bytes(temporary_grants))
+                    pending = membership_entries.copy()
+                    ordered = []
+                    admin_memberships = set()
+                    while pending:
+                        index = next((i for i, entry in enumerate(pending)
+                                      if entry[2] == "postgres" or
+                                      (entry[0], entry[2]) in admin_memberships), None)
+                        if index is None:
+                            raise RuntimeError("Grantor sem ADMIN OPTION restaurável no grafo de papéis")
+                        entry = pending.pop(index)
+                        ordered.append(entry)
+                        if entry[3]:
+                            admin_memberships.add((entry[0], entry[1]))
                     role_grants = bytearray()
-                    other_grants = [entry for entry in membership_entries if entry[2] != "postgres"]
-                    for entry in other_grants:
-                        grantor = entry[2].replace('"', '""').encode()
-                        role_grants.extend(b'SET SESSION AUTHORIZATION "' + grantor + b'";\n')
+                    for entry in ordered:
+                        if entry[2] != "postgres":
+                            grantor = entry[2].replace('"', '""').encode()
+                            role_grants.extend(b'SET SESSION AUTHORIZATION "' + grantor + b'";\n')
                         role_grants.extend(entry[4])
-                        role_grants.extend(b"RESET SESSION AUTHORIZATION;\n")
-                    mark("restauração das associações com grantor original")
+                        if entry[2] != "postgres":
+                            role_grants.extend(b"RESET SESSION AUTHORIZATION;\n")
+                    mark("restauração topológica das associações e grantors")
                     run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                          "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"],
                         data=bytes(role_grants))
-                    cleanup = bytearray()
-                    postgres_pairs = {(entry[0], entry[1]) for entry in postgres_grants}
-                    for role, grantor in sorted(temporary_admin):
-                        role_sql = '"' + role.replace('"', '""') + '"'
-                        grantor_sql = '"' + grantor.replace('"', '""') + '"'
-                        if (role, grantor) in postgres_pairs:
-                            statement = f"REVOKE ADMIN OPTION FOR {role_sql} FROM {grantor_sql};\n"
-                        else:
-                            statement = f"REVOKE {role_sql} FROM {grantor_sql};\n"
-                        cleanup.extend(statement.encode())
-                    mark("remoção dos pré-requisitos temporários")
-                    run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
-                         "-d", "postgres", "-v", "ON_ERROR_STOP=1"], data=bytes(cleanup))
                 mark("preparação do schema público descartável")
                 sql(restore, "drop schema if exists public cascade;")
                 mark("restauração da base, ACLs e objetos")
