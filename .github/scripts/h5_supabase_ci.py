@@ -247,7 +247,7 @@ def main():
                     # its candidate attributes are applied after all restoration work.
                     superusers.add("postgres")
                     pending_memberships = membership_entries.copy()
-                    ordered_memberships = []
+                    ordered_memberships = bytearray()
                     admin_memberships = set()
                     while pending_memberships:
                         index = next((i for i, entry in enumerate(pending_memberships)
@@ -255,7 +255,12 @@ def main():
                         if index is None:
                             raise RuntimeError("Não foi possível ordenar as associações administrativas")
                         entry = pending_memberships.pop(index)
-                        ordered_memberships.append(entry[4])
+                        if entry[2] != "postgres":
+                            grantor = entry[2].replace('"', '""').encode()
+                            ordered_memberships.extend(b'SET SESSION AUTHORIZATION "' + grantor + b'";\n')
+                        ordered_memberships.extend(entry[4])
+                        if entry[2] != "postgres":
+                            ordered_memberships.extend(b"RESET SESSION AUTHORIZATION;\n")
                         if entry[3]:
                             admin_memberships.add((entry[0], entry[1]))
                     mark("restauração ordenada das associações de papéis")
@@ -341,4 +346,3 @@ if __name__ == "__main__":
         detail = str(error) if isinstance(error, RuntimeError) else type(error).__name__
         raise SystemExit("H5: falha em " + STAGE + " / " + STEP + " (" +
                          detail + "); homologação pendente.")
-
