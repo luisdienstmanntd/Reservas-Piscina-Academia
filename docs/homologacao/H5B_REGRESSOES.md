@@ -1,0 +1,3 @@
+# Regressões e gates — parcial
+
+TypeScript passou; Vitest completo 300/300 em 41 arquivos, em container sem rede. ESLint completo falhou no arquivo não versionado preexistente tests/auditoria/sem-rede.cjs (no-require-imports); ESLint dos arquivos H5.B passou. git diff --check passou. Uma expectativa antiga de fallback foi atualizada para refletir D01/D02; não interpretar o número de testes como soma com a baseline de outra branch. Existe test.skip condicional em tests/e2e/reception-experiences.spec.ts; E2E não foi executado porque o isolamento dos processos não foi comprovado. SQL histórico da H5.A documenta comportamento anterior, não é teste de aceitação da nova política.

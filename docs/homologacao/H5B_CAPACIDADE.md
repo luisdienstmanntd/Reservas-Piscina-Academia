@@ -1,0 +1,3 @@
+# Capacidade — estado parcial
+
+Vinho e pizza: capacidade é informativa. Há projeção com grupo integral e substituição da quantidade anterior na edição, aviso de excesso e recarga após gravação. Consulta sem registro usa padrão legítimo; falha ou configuração inválida é apresentada como indisponível. RED/GREEN: 14 testes da action e 6 da projeção; 2 testes de componente. Falta comprovar reconciliação em todos os caminhos, inclusive cancelamento e concorrência de funcionários. Cinema: banco candidato limita inscrições ativas; o modelo atual possui uma linha por inscrição e não registra quantidade de pessoas para o cinema.

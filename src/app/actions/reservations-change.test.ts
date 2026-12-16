@@ -61,11 +61,13 @@ describe("changeGuestReservation", () => {
     // só mexe na reserva ativa que ainda está no horário lido (sem sobrescrever uma alteração alheia)
     expect(seen.eq).toContainEqual(["status", "active"]);
     expect(seen.eq).toContainEqual(["slot_start", "14:00:00"]);
+    expect(seen.eq).toContainEqual(["stay_id", STAY.id]);
   });
 
-  it("aceita reserva feita pela recepção (sem estadia) do próprio apartamento", async () => {
-    fakeDb({ current: { id: "r1", slot_start: "14:00:00", stay_id: null } });
-    expect(await changeGuestReservation({ facility: "pool", reservationDate: DATE, slotStart: "22:00:00" })).toMatchObject({ ok: true });
+  it("recusa alteração de reserva administrativa sem vínculo", async () => {
+    const seen = fakeDb({ current: { id: "r1", slot_start: "14:00:00", stay_id: null } });
+    expect(await changeGuestReservation({ facility: "pool", reservationDate: DATE, slotStart: "22:00:00" })).toMatchObject({ ok: false, code: "validation" });
+    expect(seen.update).toBeUndefined();
   });
 
   it("sem reserva no dia: não cria outra", async () => {

@@ -59,6 +59,17 @@ export function normalizeSlotStart(t: string): string {
   return `${h}:${m}:${s}`;
 }
 
+/** Valida os formatos de horário aceitos pelo formulário e pelo PostgreSQL antes de normalizar. */
+export function isValidSlotStartInput(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match = /^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/.exec(value);
+  if (!match) return false;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = Number(match[3] ?? "0");
+  return hour <= 23 && minute <= 59 && second <= 59;
+}
+
 /** Rótulo amigável: "13h00 – 14h00" … */
 export function slotLabel(slotStart: string): string {
   const n = normalizeSlotStart(slotStart);

@@ -1,0 +1,22 @@
+# H3 — Segurança funcional e jornadas
+
+Base `600659358b5e0ee7de208ffdaa651fe95dbf4e95` e candidato `76de4978717edb6bd083a0b4f0b353c2f825afdf`. As conclusões sobre autorização se limitam aos contratos verificados. [Matriz](H3_MATRIZ_TESTES.md)
+
+## Hóspede
+
+- O middleware valida o link e remove o token da URL após a validação. O cookie é HTTP-only, SameSite Lax e Secure em produção. A rota distingue lookup indisponível de token inválido ou vencido. Cada ação do hóspede resolve o token em `active_stays` e valida o check-out pelo calendário de São Paulo. O prazo do cookie difere da validade da estadia. O link funciona como credencial reutilizável enquanto a estadia for válida; emissão de novo link não revoga automaticamente o anterior. A emissão usa check-out e não registra check-in. [Middleware](../../src/middleware.ts) · [Estadias](../../src/app/actions/stays.ts)
+- Criação deriva apartamento, check-out e vínculo do servidor. Troca seleciona a reserva ativa do apartamento, instalação e data, verifica o vínculo e condiciona a atualização ao ID, horário anterior e status ativo. Resumo e listagem omitem reservas vinculadas a outro ID da mesma unidade como próprias. A action de cancelamento exige sessão da recepção, inclusive para a própria reserva de hóspede. A suíte mockada testa a negativa sem tocar no banco. [Actions](../../src/app/actions/reservations.ts)
+- A confirmação ampla de isolamento entre estadias depende de decisões e testes adicionais. A compatibilidade de balcão aceita linhas com `stay_id` nulo como pertencentes ao apartamento e permite listá-las ou trocá-las. A regra não associa um titular inequívoco a essas linhas quando há mais de um link vigente para a unidade. Separadamente, o resumo de disponibilidade valida a data civil e o token, mas não limita o dia consultado à estadia; expõe horários agregados, bloqueios e o indicador de apartamento. Bases de produto, acesso legítimo no checkout e limites aceitáveis precisam ser definidos antes de mudar o comportamento. [Productlog](../../productlog.md)
+- A interface tem trava imediata de duplo toque, atualiza a cada 20 s com a aba visível, protege contra respostas antigas do resumo e lida com conflito. A guarda de unicidade mantém uma reserva ativa por chave. Persistência do resultado após perda de resposta e reenvio permanece parcial; H3-D02 registra a mensagem incorreta do fluxo de troca.
+
+## Recepção
+
+- Login depende de senha e rate limit. A sessão é HMAC com expiração de 12 h. As actions de grade, histórico, cadastro, edição de nome/WhatsApp/observações, flags de mensagens, bloqueio, cancelamento e emissão de link verificam sessão. A emissão rejeita checkout passado ou além de 90 dias. O histórico de grade inclui canceladas em datas anteriores; o diálogo separado lê eventos e aplica filtros. Não há action de troca administrativa de horário/data na jornada inspecionada. [Sessão](../../src/lib/reception-session.ts) · [Actions](../../src/app/actions/reservations.ts)
+- A interface atualiza ao abrir, ao trocar aba/data, após mutações e por polling. H3-D03 documenta que a consulta de grade não descarta uma resposta antiga. Além de ocupação incorreta, as linhas carregadas são a fonte dos IDs de edição/cancelamento. Mudança de data/instalação com requisições sobrepostas exige teste de estado e proteção dos controles.
+- O cancelamento é lógico. A trilha tem criação, edição, cancelamento e anonimização; guarda nomes de campos alterados e ator de papel, sem valores pessoais. A política existente mantém apartamento, nome e observações da reserva e anonimiza WhatsApp a partir do dia 366 (com data da reserva como referência quando não há checkout); contato da estadia é limpo após checkout. Prova local anterior de retenção e integração 10/10 continua registrada. A H3 não reexecutou o cron nem confirmou a jornada completa da UI. [Retenção](H2_RETENCAO.md) · [Revalidação](H2_1V1_CORRECAO_CUTOVER.md)
+
+## Decisões de negócio antes das correções
+
+1. Definir início e fim da validade do link, política de reemissão/revogação e titularidade de linhas de balcão quando há múltiplas estadias na unidade.
+2. Confirmar se o hóspede deve poder cancelar e se a recepção precisa mover horário/data ou lançar retroativamente. O código atual autoriza cancelamento administrativo e edição dos campos de cadastro.
+3. Definir semântica de 00h da piscina, comportamento da linha administrativa das 09h e janela de leitura do resumo do hóspede. Preservar as regras atuais enquanto estiverem pendentes.

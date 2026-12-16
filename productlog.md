@@ -49,6 +49,31 @@ Copie o bloco abaixo para o início da seção **Histórico**, mantendo as entra
 
 ## Histórico
 
+### 2026-12-13 — Correções funcionais de Piscina e Academia (H3.1)
+
+- **Status:** correções locais verificadas; aguardando revisão independente. Sem commit ou publicação.
+- **Causa:** a resposta antiga da grade podia prevalecer após troca rápida de tela; perda da resposta de uma alteração comunicava falsamente que nada mudara; o horário era normalizado sem validar todo o formato.
+- **O que foi feito:** D03 descarta respostas obsoletas; D02 consulta a reserva própria com escopo revalidado pelo servidor e orienta conferência quando a confirmação segue incerta; D01 valida tipo, formato e limites antes de normalizar. As regras de negócio e associação original de reserva sem vínculo foram preservadas.
+- **Verificação:** no espelho local sem rede, TypeScript e ESLint passaram; Vitest 41 arquivos/291 testes, com os testes preexistentes da recepção preservados. Os relatórios e limites estão em [H3.1](docs/homologacao/H3_1_CORRECOES.md), [matriz H3](docs/homologacao/H3_MATRIZ_TESTES.md) e [checkpoint](IA_ESTADO.md).
+- **Pendências:** integração/PostgreSQL, E2E, build/CI para este SHA, isolamento operacional e fronteiras temporais seguem abertas. Não repetir as evidências históricas H2.1V.1.
+
+
+### 2026-12-13 — Proteção contra snapshot anterior no cutover (H2.1V.1)
+
+- **Status:** candidata local corrigida e aprovada no ambiente descartável ensaiado. Aguardando validação completa do Supabase e autorização de publicação.
+- **Causa e decisão:** snapshots anteriores podiam escrever contra uma coordenação que nascia vazia. A candidata pré-carrega as chaves ocupadas sob os locks de instalação, sem modificar as reservas, os bloqueios ou os eventos.
+- **Evidência:** seis casos anteriores reproduzidos em RED. Após a pré-carga, 180 repetições dos seis casos rejeitadas por serialização; 17 verificações de cutover e demais gates aprovados. [Matriz, hashes e avaliação de custo](docs/homologacao/RESERVATION_SLOT_INTERLOCK.md)
+
+
+### 2026-12-13 — Integridade entre bloqueio e reserva (H2.1)
+
+- **Status:** implementado e validado em ambiente descartável. Aguardando revisão independente e autorização de publicação.
+- **Pedido e causa:** bloquear, criar reserva ou trocar horário observava tabelas diferentes antes do commit. A auditoria reproduziu coexistência indevida em C04/C05.
+- **Decisão:** sincronizar no banco por instalação, data e início do horário. Preservar horários, limite diário, histórico e ausência de prioridade entre recepção e hóspede. Se houver conflito legado, interromper a migration e obter decisão da operação para conciliar o caso.
+- **Validação:** 0/200 estados incompatíveis em cada cenário, 100 por direção. Os 7 testes de retenção passaram com fixtures explícitas e asserções preservadas. Detalhes, riscos e rollback na [nota técnica](docs/homologacao/RESERVATION_SLOT_INTERLOCK.md).
+
+
+
 ### 2026-11-12 — Nome e WhatsApp do hóspede ficam gravados na estadia até o check-out
 
 - **Status:** Concluído (PR em rascunho). **Depende de uma migration** (`20261112145112_stay_guest_contact.sql`), já aplicada em produção com autorização do responsável (3 colunas novas, job `clear_stay_guest_contact` agendado, 24 estadias e 34 reservas intactas).
@@ -287,8 +312,8 @@ Copie o bloco abaixo para o início da seção **Histórico**, mantendo as entra
 
 - **Status:** Concluído (PR em rascunho)
 - **Área:** Fluxo do hóspede (passo de identificação)
-- **Pedido:** Não mostrar "Brasil: (54) 99999-9999. Exterior: + código do país e número." abaixo do campo WhatsApp.
-- **O que foi feito:** `src/components/guest-booking.tsx`: removidos o parágrafo da dica e o `aria-describedby` que apontava para ele. O exemplo continua no próprio campo (placeholder "(54) 99999-9999 ou +44 7911 123456") e a validação do número não mudou. Na recepção, a dica segue só como texto de ajuda ao passar o mouse no campo WhatsApp da planilha (não aparece na tela).
+- **Pedido:** Não mostrar "Brasil: [TELEFONE REDIGIDO]. Exterior: + código do país e número." abaixo do campo WhatsApp.
+- **O que foi feito:** `src/components/guest-booking.tsx`: removidos o parágrafo da dica e o `aria-describedby` que apontava para ele. O exemplo continua no próprio campo (placeholder "[TELEFONE REDIGIDO] ou +44 7911 123456") e a validação do número não mudou. Na recepção, a dica segue só como texto de ajuda ao passar o mouse no campo WhatsApp da planilha (não aparece na tela).
 - **Validação:** tsc, ESLint, 187 testes.
 - **Pendências:** nenhuma.
 - **Referências:** `src/components/guest-booking.tsx`, `src/lib/phone.ts` (`PHONE_HINT`).
@@ -502,7 +527,7 @@ Copie o bloco abaixo para o início da seção **Histórico**, mantendo as entra
 
 - **Status:** Concluído (PR em rascunho; verificado em navegador contra PostgreSQL local; falta conferir no site publicado)
 - **Área:** Recepção
-- **Pedido:** (A) Não mostrar: (1) "Novas reservas verificadas às … (a cada 10 s)"; (2) o botão "Atualizar"; (3) "Horários em cinza estão indisponíveis (ocupados ou já passaram)."; (4) "Preencha para ativar os botões de confirmação e aviso (10 min) na coluna whatsapp da grade."; (5) "Brasil: (54) 99999-9999. Exterior: + código do país e número." (campo WhatsApp da Nova reserva); (6) "Já passou · N horários"; (7) "Livre · N horários". (B) A recepção precisa ver a tabela completa de horários, do primeiro ao último, para controle: uma linha por hora, uma abaixo da outra, no formato "21h00" (e não "21h00 – 22h00"). Piscina de hora em hora; academia 24 h, de 01h até 00h.
+- **Pedido:** (A) Não mostrar: (1) "Novas reservas verificadas às … (a cada 10 s)"; (2) o botão "Atualizar"; (3) "Horários em cinza estão indisponíveis (ocupados ou já passaram)."; (4) "Preencha para ativar os botões de confirmação e aviso (10 min) na coluna whatsapp da grade."; (5) "Brasil: [TELEFONE REDIGIDO]. Exterior: + código do país e número." (campo WhatsApp da Nova reserva); (6) "Já passou · N horários"; (7) "Livre · N horários". (B) A recepção precisa ver a tabela completa de horários, do primeiro ao último, para controle: uma linha por hora, uma abaixo da outra, no formato "21h00" (e não "21h00 – 22h00"). Piscina de hora em hora; academia 24 h, de 01h até 00h.
 - **Decisão:** Os grupos "Já passou · N" e "Livre · N" saem, mas a planilha passa a mostrar TODOS os horários do dia, cada um na sua linha: com reserva, a linha completa de sempre (apto, hóspede, observações, WhatsApp, mensagens, cancelar); sem reserva, só a hora, numa linha compacta (as que já passaram ficam em cinza claro, sem texto). O rótulo é só o início da hora ("21h00"). Piscina: 13h00 a 00h00 (12 linhas, os horários reserváveis). Academia: 24 linhas, de 01h00 a 00h00 (a meia-noite passa a ser a última). Sem o botão "Atualizar", a grade continua atualizando sozinha (carrega ao abrir, ao trocar a data ou a instalação, depois de cada ação e a cada 30 s). Foi removido só o TEXTO do status das novas reservas: o aviso de conexão ("Sem conexão com o sistema"), o banner de novas reservas, o som e o botão "Som ligado" continuam. A dica de telefone da tela do HÓSPEDE não mudou (o pedido era da recepção); o tooltip do campo WhatsApp na grade também ficou.
 - **O que foi feito:** `src/app/recepcao/reception-dashboard.tsx` (botão e textos de ajuda removidos; linha por hora com `EmptySlotRow`; rótulo só com o início), `src/app/recepcao/new-reservation-alerts.tsx` (texto de status removido), `src/lib/reservation-grid.ts` (`receptionSlotOrder`, `slotStartLabel`; os agrupamentos antigos foram removidos).
 - **Validação:** testes, tsc e ESLint; em navegador: os oito textos não aparecem; piscina com 12 linhas (13h00 a 00h00); academia com 24 linhas (primeira 01h00, última 00h00, sem repetir nem faltar hora); nenhum rótulo com faixa "–"; editar o nome numa linha reservada continua salvando; no celular não há rolagem lateral; a grade atualiza ao trocar a data.

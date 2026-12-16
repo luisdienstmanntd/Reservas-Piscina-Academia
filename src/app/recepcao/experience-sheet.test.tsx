@@ -69,6 +69,7 @@ describe("planilhas de experiências", () => {
     expect(actions.setupExperience).toHaveBeenCalledWith({ experience: "cinema", day }, {
       title: session.title,
       start_time: "20:30",
+      capacity: 5,
     });
 
     view.unmount();
@@ -101,8 +102,8 @@ describe("planilhas de experiências", () => {
     expect(screen.getByText("Ana")).toBeTruthy();
     expect(actions.editCinemaSession).toHaveBeenCalledWith(
       { experience: "cinema", day },
-      { title: "Novo filme", start_time: "21:00" },
-      { title: "Filme anterior", start_time: "19:30" }
+      { title: "Novo filme", start_time: "21:00", capacity: 5 },
+      { title: "Filme anterior", start_time: "19:30", capacity: 5 }
     );
   });
 
@@ -142,6 +143,10 @@ describe("planilhas de experiências", () => {
     expect(within(table).getByText("Externos: 1")).toBeTruthy();
     expect(within(table).getByText("Pax: 5")).toBeTruthy();
 
+    actions.loadExperience.mockResolvedValue({ ok: true, session: { title: "Vinícola Valle", start_time: "18:00:00" }, bookings: [
+      { line: 1, customer: "guest", apartment: "101", name: "Ana", pax: 3 },
+      { line: 2, customer: "external", apartment: null, name: "Maria", pax: 2 },
+    ], capacity: 15 });
     fireEvent.click(await screen.findByRole("button", { name: "Configurar experiência" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Alterar capacidade" }));
     expect((dialog.getByLabelText("Capacidade (pax)") as HTMLInputElement).value).toBe("12");
@@ -177,6 +182,7 @@ describe("planilhas de experiências", () => {
     fireEvent.change(dialog.getByLabelText("Avulsa"), { target: { value: "a007" } });
     fireEvent.change(dialog.getByLabelText("Contato"), { target: { value: "+5554999999999" } });
     fireEvent.change(dialog.getByLabelText("Observações"), { target: { value: "Chega cedo" } });
+    actions.loadExperience.mockResolvedValueOnce({ ok: true, session: { title: "Vinícola Valle", start_time: "18:00:00" }, bookings: [{ line: 1, customer: "external", apartment: null, name: "Maria", pax: 2, numbers: "007", phone: "+5554999999999", notes: "Chega cedo" }] });
     fireEvent.click(dialog.getByRole("button", { name: "Salvar" }));
     expect(await screen.findByText("Maria")).toBeTruthy();
     expect(within(table).getByText("007")).toBeTruthy();
@@ -189,16 +195,13 @@ describe("planilhas de experiências", () => {
   });
 
   it("abre pizza direto e libera uma linha depois da confirmação de exclusão", async () => {
-    actions.loadExperience.mockResolvedValue({
+    actions.loadExperience.mockResolvedValueOnce({
       ok: true, session: null, bookings: [
         { line: 2, revision: "revision", customer: "guest", apartment: "101", name: "Ana", adults: 2, children: 1 },
       ],
-    });
+    }).mockResolvedValue({ ok: true, session: null, bookings: [] });
     actions.deleteExperienceBooking.mockResolvedValue({ ok: true });
     render(<ExperienceSheet experience="pizza" day={day} />);
-    const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByText("domingo 15/11/2026")).toBeTruthy();
-    fireEvent.click(dialog.getByRole("button", { name: "Definir experiência" }));
     const table = await screen.findByRole("table");
     expect(within(table).getAllByRole("row")).toHaveLength(10);
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -217,7 +220,6 @@ describe("planilhas de experiências", () => {
       ],
     });
     render(<ExperienceSheet experience="pizza" day={day} />);
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Definir experiência" }));
     const rows = within(await screen.findByRole("table")).getAllByRole("row");
     expect(within(rows[0]).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
       "Apto", "Nome", "Observações", "Contato", "Valor", "Avulsa", "Ações",
@@ -240,7 +242,7 @@ describe("planilhas de experiências", () => {
     expect(within(modal).getByRole("checkbox", { name: "Cortesia" })).toBeTruthy();
   });
 
-  it("configura capacidade e permite confirmar uma reserva acima do limite", async () => {
+  it("informa excesso e permite reserva acima da capacidade", async () => {
     actions.loadExperience.mockResolvedValue({
       ok: true, session: null, bookings: [
         { line: 8, customer: "guest", apartment: "101", name: "Ana", adults: 10, children: 1 },
@@ -252,7 +254,6 @@ describe("planilhas de experiências", () => {
       ok: true, booking: { line: 9, customer: "guest", apartment: "102", name: "Carla", adults: 2, children: 0 },
     });
     render(<ExperienceSheet experience="pizza" day={day} />);
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Definir experiência" }));
     expect(await screen.findByText("12/12 lugares")).toBeTruthy();
     for (const label of ["Aptos: 1", "Externos: 1", "Adultos: 11", "Crianças: 1"]) {
       expect(screen.getByText(label)).toBeTruthy();
@@ -261,19 +262,24 @@ describe("planilhas de experiências", () => {
     const newBooking = screen.getByRole("button", { name: "Cadastrar na linha 9" });
     fireEvent.click(newBooking);
     fireEvent.click(await screen.findByRole("button", { name: "domingo 15/11/2026" }));
-    const warning = await screen.findByRole("alertdialog", { name: "Capacidade máxima atingida" });
-    fireEvent.click(within(warning).getByRole("button", { name: "Não" }));
-    expect(screen.queryByRole("dialog", { name: "Cadastrar reserva" })).toBeNull();
-    fireEvent.click(newBooking);
-    fireEvent.click(await screen.findByRole("button", { name: "domingo 15/11/2026" }));
-    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Sim" }));
     const booking = within(await screen.findByRole("dialog", { name: "Cadastrar reserva" }));
     fireEvent.change(booking.getByLabelText("Apto"), { target: { value: "102" } });
     fireEvent.change(booking.getByLabelText("Nome dos hóspedes"), { target: { value: "Carla" } });
     fireEvent.change(booking.getByLabelText("Adultos"), { target: { value: "2" } });
+    expect(booking.getByRole("status").textContent).toContain("Ocupação prevista: 14 de 12. Excedente: 2");
+    actions.loadExperience.mockResolvedValueOnce({ ok: true, session: { title: "La vera pizza", start_time: "20:00:00" }, capacity: 12, bookings: [
+      { line: 8, customer: "guest", apartment: "101", name: "Ana", adults: 10, children: 1 },
+      { line: 1, customer: "external", name: "Bia", adults: 1, children: 0 },
+      { line: 9, customer: "guest", apartment: "102", name: "Carla", adults: 2, children: 0 },
+    ] });
     fireEvent.click(booking.getByRole("button", { name: "Salvar" }));
     expect(await screen.findByText("14/12 lugares")).toBeTruthy();
 
+    actions.loadExperience.mockResolvedValue({ ok: true, session: { title: "La vera pizza", start_time: "20:00:00" }, capacity: 13, bookings: [
+      { line: 8, customer: "guest", apartment: "101", name: "Ana", adults: 10, children: 1 },
+      { line: 1, customer: "external", name: "Bia", adults: 1, children: 0 },
+      { line: 9, customer: "guest", apartment: "102", name: "Carla", adults: 2, children: 0 },
+    ] });
     fireEvent.click(screen.getByRole("button", { name: "Alterar capacidade" }));
     const settings = within(await screen.findByRole("dialog", { name: "Alterar capacidade" }));
     fireEvent.change(settings.getByLabelText("Capacidade (pax)"), { target: { value: "13" } });

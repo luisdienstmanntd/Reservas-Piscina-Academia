@@ -19,6 +19,7 @@ import {
 } from "@/lib/supabase/admin";
 import {
   normalizeSlotStart,
+  isValidSlotStartInput,
   receptionSlotStartsFor,
   type Facility,
   type ReservationRow,
@@ -62,6 +63,11 @@ import { isEndingSoon, minutesLeft, type EndingSoonItem } from "@/lib/ending-soo
 function isPostgresUniqueViolation(err: unknown): boolean {
   const o = err as { code?: string; message?: string };
   return o?.code === "23505" || String(o?.message ?? "").includes("23505");
+}
+
+function isSlotInterlockConflict(err: unknown, detail: string): boolean {
+  const error = err as { code?: string; details?: string };
+  return error?.code === "P0001" && error.details === detail;
 }
 
 function uniqueViolationKind(err: unknown): "slot" | "apartment" | "unknown" {
@@ -169,6 +175,7 @@ export async function getReservationDaySummary(
       ownApartmentBooked: boolean;
       /** Horário da reserva do próprio hóspede neste dia (pode ser trocada); `null` se não há ou não é desta estadia. */
       ownSlot: string | null;
+      ownReservationId: string | null;
       /** Hora do servidor: a tela usa para decidir o que já passou, sem depender do relógio do aparelho. */
       serverNowMs: number;
     }
@@ -184,7 +191,6 @@ export async function getReservationDaySummary(
   }
 
   const isReception = options?.asGuest ? false : await readReceptionAuthed();
-  let ownApartment: string | null = null;
   let ownStayId: string | null = null;
   if (!isReception) {
     let stay: Awaited<ReturnType<typeof getValidatedGuestStay>>;
@@ -201,7 +207,6 @@ export async function getReservationDaySummary(
           "Acesso indisponível. Use o link enviado pela recepção ou peça um novo.",
       };
     }
-    ownApartment = stay.apartmentNumber;
     ownStayId = stay.id;
   }
 
@@ -213,7 +218,7 @@ export async function getReservationDaySummary(
   try {
     const { data, error } = await supabase
       .from("reservations")
-      .select("slot_start, apartment_number, stay_id")
+      .select("id, slot_start, apartment_number, stay_id")
       .eq("reservation_date", parsed.data)
       .eq("facility", f.data)
       .eq("status", "active");
@@ -231,24 +236,19 @@ export async function getReservationDaySummary(
     const apartmentsBooked = [
       ...new Set(rows.map((r) => String(r.apartment_number).trim())),
     ];
-    // Só devolve o horário do próprio hóspede (reserva da recepção ou deste link), nunca de outros.
-    const own =
-      ownApartment === null
-        ? undefined
-        : rows.find(
-            (r) =>
-              String(r.apartment_number).trim() === ownApartment.trim() &&
-              (!r.stay_id || String(r.stay_id) === ownStayId)
-          );
+    // A disponibilidade inclui todas as reservas. A titularidade exige o vínculo à estadia.
+    const own = ownStayId === null
+      ? undefined
+      : rows.find((r) => r.stay_id != null && String(r.stay_id) === ownStayId);
     return {
       ok: true,
       occupiedSlots,
       blockedSlots,
       ownSlot: own ? normalizeSlotStart(String(own.slot_start)) : null,
+      ownReservationId: own ? String(own.id) : null,
       // Privacidade: o hóspede não vê quais outros apartamentos reservaram.
       apartmentsBooked: isReception ? apartmentsBooked : [],
-      ownApartmentBooked:
-        ownApartment !== null && apartmentsBooked.includes(ownApartment.trim()),
+      ownApartmentBooked: Boolean(own),
       serverNowMs: Date.now(),
     };
   } catch (e) {
@@ -432,9 +432,51 @@ export type ActionResult<T = void> =
       existingSlot?: string;
     };
 
+/** Consulta mínima usada para reconciliar uma troca cuja resposta de transporte se perdeu. */
+export async function readGuestReservationForReconciliation(input: {
+  reservationId: string;
+  facility: Facility;
+  reservationDate: string;
+  checkoutDate: string;
+}): Promise<{ ok: true; slotStart: string | null } | { ok: false }> {
+  const id = z.string().uuid().safeParse(input.reservationId);
+  const facility = facilitySchema.safeParse(input.facility);
+  const date = isoYmdDateSchema.safeParse(input.reservationDate);
+  if (!id.success || !facility.success || !date.success) return { ok: false };
+
+  let stay: Awaited<ReturnType<typeof getValidatedGuestStay>>;
+  try {
+    stay = await getValidatedGuestStay();
+  } catch {
+    return { ok: false };
+  }
+  if (!stay) return { ok: false };
+  if (input.checkoutDate !== stay.checkoutDate) return { ok: false };
+
+  const supabase = getAdminClient();
+  if (!supabase) return { ok: false };
+  try {
+    const { data, error } = await supabase
+      .from("reservations")
+      .select("id, slot_start, stay_id")
+      .eq("id", id.data)
+      .eq("facility", facility.data)
+      .eq("reservation_date", date.data)
+      .eq("stay_id", stay.id)
+      .eq("status", "active")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data || data.stay_id == null || String(data.stay_id) !== stay.id) {
+      return { ok: true, slotStart: null };
+    }
+    return { ok: true, slotStart: normalizeSlotStart(String(data.slot_start)) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
- * Horário da reserva ativa do próprio hóspede (mesmo apartamento, instalação e dia) que ele pode trocar:
- * a feita por este link ou pela recepção (sem estadia). `null` se não há ou é de outra estadia.
+ * Horário da reserva ativa vinculada à estadia validada, ou `null` sem vínculo.
  */
 async function findOwnSlot(
   supabase: NonNullable<ReturnType<typeof getAdminClient>>,
@@ -446,13 +488,13 @@ async function findOwnSlot(
     const { data } = await supabase
       .from("reservations")
       .select("slot_start, stay_id")
-      .eq("apartment_number", stay.apartmentNumber.trim())
+      .eq("stay_id", stay.id)
       .eq("facility", facility)
       .eq("reservation_date", reservationDate)
       .eq("status", "active")
       .maybeSingle();
     if (!data) return null;
-    if (data.stay_id && String(data.stay_id) !== stay.id) return null;
+    if (data.stay_id == null || String(data.stay_id) !== stay.id) return null;
     return normalizeSlotStart(String(data.slot_start));
   } catch {
     return null;
@@ -590,6 +632,9 @@ export async function createGuestReservation(input: {
 
     return { ok: true, data: { id: data.id as string } };
   } catch (e) {
+    if (isSlotInterlockConflict(e, "reservations_slot_blocked")) {
+      return { ok: false, error: SLOT_BLOCKED_MESSAGE, code: "conflict" };
+    }
     if (isPostgresUniqueViolation(e)) {
       const kind = uniqueViolationKind(e);
       if (kind === "slot") {
@@ -678,15 +723,14 @@ export async function changeGuestReservation(input: {
     const { data: current, error: findError } = await supabase
       .from("reservations")
       .select("id, slot_start, stay_id")
-      .eq("apartment_number", stay.apartmentNumber.trim())
+      .eq("stay_id", stay.id)
       .eq("facility", facility)
       .eq("reservation_date", reservationDate)
       .eq("status", "active")
       .maybeSingle();
     if (findError) throw findError;
 
-    // Sem reserva neste dia, ou reserva de outra estadia do mesmo apartamento: não há o que trocar.
-    if (!current || (current.stay_id && String(current.stay_id) !== stay.id)) {
+    if (!current || current.stay_id == null || String(current.stay_id) !== stay.id) {
       return {
         ok: false,
         error: "Você não tem reserva nesta data para alterar.",
@@ -731,6 +775,7 @@ export async function changeGuestReservation(input: {
         warning_sent: false,
       })
       .eq("id", current.id)
+      .eq("stay_id", stay.id)
       .eq("status", "active")
       .eq("slot_start", current.slot_start)
       .select("id");
@@ -746,6 +791,9 @@ export async function changeGuestReservation(input: {
     return { ok: true, data: { id: String(updated[0].id) } };
   } catch (e) {
     // O UPDATE só muda o horário: a única unicidade que pode quebrar é a do horário.
+    if (isSlotInterlockConflict(e, "reservations_slot_blocked")) {
+      return { ok: false, error: SLOT_BLOCKED_MESSAGE, code: "conflict" };
+    }
     if (isPostgresUniqueViolation(e)) {
       return {
         ok: false,
@@ -860,6 +908,9 @@ export async function createReceptionReservation(input: {
 
     return { ok: true, data: { id: data.id as string } };
   } catch (e) {
+    if (isSlotInterlockConflict(e, "reservations_slot_blocked")) {
+      return { ok: false, error: SLOT_BLOCKED_MESSAGE, code: "conflict" };
+    }
     if (isPostgresUniqueViolation(e)) {
       const kind = uniqueViolationKind(e);
       if (kind === "slot") {
@@ -1127,7 +1178,10 @@ export async function setSlotBlocked(input: {
   if (!date.success || !fac.success) {
     return { ok: false, error: "Dados inválidos.", code: "validation" };
   }
-  const slot = normalizeSlotStart(String(input.slotStart));
+  if (!isValidSlotStartInput(input.slotStart)) {
+    return { ok: false, error: "Horário inválido.", code: "validation" };
+  }
+  const slot = normalizeSlotStart(input.slotStart);
   if (!receptionSlotStartsFor(fac.data).includes(slot)) {
     return { ok: false, error: "Horário inválido.", code: "validation" };
   }
@@ -1136,6 +1190,8 @@ export async function setSlotBlocked(input: {
   if (!supabase) {
     return { ok: false, error: supabaseConfigErrorMessage(), code: "validation" };
   }
+
+  const occupiedMessage = "Este horário tem reserva. Cancele a reserva antes de bloquear.";
 
   try {
     if (!input.blocked) {
@@ -1162,7 +1218,7 @@ export async function setSlotBlocked(input: {
     if (taken) {
       return {
         ok: false,
-        error: "Este horário tem reserva. Cancele a reserva antes de bloquear.",
+        error: occupiedMessage,
         code: "conflict",
       };
     }
@@ -1172,6 +1228,9 @@ export async function setSlotBlocked(input: {
       block_date: date.data,
       slot_start: slot,
     });
+    if (isSlotInterlockConflict(error, "slot_blocks_slot_occupied")) {
+      return { ok: false, error: occupiedMessage, code: "conflict" };
+    }
     // Já bloqueado (duplo clique / outra aba): o resultado desejado já vale.
     if (error && !isPostgresUniqueViolation(error)) throw error;
     return { ok: true };
@@ -1315,9 +1374,7 @@ export async function listNewReservations(since: string | null): Promise<
 }
 
 /**
- * Reservas ativas do hóspede (apto da estadia do link) de hoje até o check-out,
- * para a página inicial. Só vê o próprio apartamento; inclui as feitas pela recepção
- * (sem estadia) e as feitas por este link, e exclui as de outra estadia.
+ * Reservas ativas vinculadas à estadia validada, de hoje até o check-out.
  * Sem estadia válida devolve lista vazia; erro de banco devolve `ok:false`.
  */
 export async function listMyReservations(): Promise<
@@ -1338,7 +1395,7 @@ export async function listMyReservations(): Promise<
   const { data, error } = await supabase
     .from("reservations")
     .select("id, facility, reservation_date, slot_start, stay_id")
-    .eq("apartment_number", stay.apartmentNumber)
+    .eq("stay_id", stay.id)
     .eq("status", "active")
     .gte("reservation_date", todayYmd)
     .lte("reservation_date", stay.checkoutDate)
@@ -1346,8 +1403,7 @@ export async function listMyReservations(): Promise<
   if (error || !data) return { ok: false };
 
   const rows: MyReservation[] = data.flatMap((row) => {
-    // Reserva de outra estadia do mesmo apartamento não é deste hóspede.
-    if (row.stay_id && String(row.stay_id) !== stay.id) return [];
+    if (row.stay_id == null || String(row.stay_id) !== stay.id) return [];
     const f = facilitySchema.safeParse(row.facility);
     if (!f.success) return [];
     return [

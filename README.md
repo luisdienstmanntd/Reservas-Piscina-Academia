@@ -136,7 +136,7 @@ npm ou pnpm
 ### Instalação
 ```bash
 # 1. Clonar
-git clone https://github.com/luisdienstmanntd/Reservas-Piscina-Academia.git
+git clone https://github.com/REPOSITORY_OWNER/Reservas-Piscina-Academia.git
 cd Reservas-Piscina-Academia
 
 # 2. Instalar dependências
@@ -295,8 +295,8 @@ MIT — Use livremente
 ## 🔗 Links
 
 - **Live:** https://agendamentosvalledincanto.vercel.app
-- **Repositório:** https://github.com/luisdienstmanntd/Reservas-Piscina-Academia
-- **Autor:** [Luis Dienstmann](https://github.com/luisdienstmanntd)
+- **Repositório:** https://github.com/REPOSITORY_OWNER/Reservas-Piscina-Academia
+- **Autor:** [Luis Dienstmann](https://github.com/REPOSITORY_OWNER)
 
 ---
 

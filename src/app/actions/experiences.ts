@@ -19,6 +19,7 @@ const lineSchema = keySchema.extend({ line: z.number().int().positive() }).refin
 const setupSchema = z.object({
   title: z.string().trim().min(1).max(200),
   start_time: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/),
+  capacity: z.number().int().min(1).max(5).optional(),
 });
 const count = z.number().int().min(0).max(999);
 const bookingColumns = "line,revision,customer,apartment,name,pax,adults,children,notes";
@@ -53,7 +54,7 @@ export async function nextExperienceDay(input: unknown) {
   if (!key.success) return invalid;
 
   const { data, error } = await db.from("experience_sessions").select("day")
-    .eq("experience", key.data.experience).gte("day", key.data.day)
+    .is("cancelled_at", null).eq("experience", key.data.experience).gte("day", key.data.day)
     .order("day").limit(1).maybeSingle<{ day: string }>();
   if (error) return { ok: false, error: "Não foi possível consultar a próxima sessão." } as const;
   return { ok: true, day: data?.day ?? null } as const;
@@ -67,7 +68,7 @@ export async function listExperienceDays(input: unknown) {
 
   const month = key.data.day.slice(0, 7);
   const { data, error } = await db.from("experience_sessions").select("day")
-    .eq("experience", key.data.experience)
+    .is("cancelled_at", null).eq("experience", key.data.experience)
     .gte("day", `${month}-01`).lte("day", key.data.day);
   if (error) return { ok: false, error: "Não foi possível consultar as datas." } as const;
   return { ok: true, days: data.map(({ day }) => day as string) } as const;
@@ -79,25 +80,52 @@ export async function loadExperience(input: unknown) {
   const key = keySchema.safeParse(input);
   if (!key.success) return invalid;
 
-  const [session, bookings, capacity] = await Promise.all([
-    db.from("experience_sessions").select("title,start_time").match(key.data).maybeSingle<ExperienceSession>(),
+  const [session, bookings, capacity, cancelledDay] = await Promise.all([
+    db.from("experience_sessions").select("title,start_time,capacity").match(key.data).is("cancelled_at", null).maybeSingle<ExperienceSession>(),
     db.from("experience_bookings").select(key.data.experience === "pizza" ? pizzaColumns : key.data.experience === "wine" ? wineColumns : bookingColumns)
-      .match(key.data).returns<ExperienceBooking[]>(),
+      .match(key.data).is("cancelled_at", null).returns<ExperienceBooking[]>(),
     key.data.experience === "pizza" || key.data.experience === "wine"
       ? db.from(key.data.experience === "pizza" ? "pizza_daily_capacity" : "wine_daily_capacity").select("capacity").eq("day", key.data.day).maybeSingle<{ capacity: number }>()
       : { data: null, error: null },
+    db.from("experience_cancelled_days").select("day").match(key.data).maybeSingle<{ day: string }>(),
   ]);
-  const wineCapacityUnavailable = key.data.experience === "wine" && capacity.error;
-  if (session.error || bookings.error || (capacity.error && !wineCapacityUnavailable)) {
+  if (session.error || bookings.error || cancelledDay.error) {
     return { ok: false, error: "Não foi possível carregar a planilha." } as const;
   }
-  return {
-    ok: true, session: session.data, bookings: bookings.data,
-    ...((key.data.experience === "pizza" || key.data.experience === "wine") && {
-      capacity: (wineCapacityUnavailable ? null : capacity.data)?.capacity ??
-        (key.data.experience === "wine" ? WINE_DEFAULT_CAPACITY : PIZZA_DEFAULT_CAPACITY),
-    }),
-  } as const;
+  if (key.data.experience === "pizza" || key.data.experience === "wine") {
+    const fallback = key.data.experience === "wine" ? WINE_DEFAULT_CAPACITY : PIZZA_DEFAULT_CAPACITY;
+    if (capacity.error) {
+      const code = capacity.error.code ?? "";
+      const status = Number((capacity.error as { status?: number }).status ?? 0);
+      const capacityError = code === "42501" || status === 401 || status === 403 ? "authorization"
+        : code === "PGRST000" || code === "PGRST001" || status === 503 || code === "" ? "connection" : "unexpected";
+      return { ok: true, session: session.data, bookings: bookings.data, dayCancelled: Boolean(cancelledDay.data), capacity: null,
+        capacityStatus: "unavailable", capacityError } as const;
+    }
+    if (capacity.data && !z.number().int().min(1).max(PIZZA_MAX_ROWS).safeParse(capacity.data.capacity).success) {
+      return { ok: true, session: session.data, bookings: bookings.data, dayCancelled: Boolean(cancelledDay.data), capacity: null,
+        capacityStatus: "unavailable", capacityError: "invalid" } as const;
+    }
+    return { ok: true, session: session.data, bookings: bookings.data, dayCancelled: Boolean(cancelledDay.data),
+      capacity: capacity.data?.capacity ?? fallback,
+      capacityStatus: capacity.data ? "configured" : "default" } as const;
+  }
+  return { ok: true, session: session.data, bookings: bookings.data, dayCancelled: Boolean(cancelledDay.data) } as const;
+}
+
+/** Consulta administrativa de cancelamentos; não inclui inscrições ativas. */
+export async function loadExperienceHistory(input: unknown) {
+  const db = await receptionClient();
+  if (!db) return { ok: false, error: accessError } as const;
+  const key = keySchema.safeParse(input);
+  if (!key.success) return invalid;
+  const [session, bookings, events] = await Promise.all([
+    db.from("experience_sessions").select("title,start_time,capacity,cancelled_at").match(key.data).not("cancelled_at", "is", null).maybeSingle(),
+    db.from("experience_bookings").select(`${key.data.experience === "pizza" ? pizzaColumns : key.data.experience === "wine" ? wineColumns : bookingColumns},cancelled_at`).match(key.data).not("cancelled_at", "is", null).order("cancelled_at").returns<(ExperienceBooking & { cancelled_at: string })[]>(),
+    db.from("h5b_experience_events").select("id,event,occurred_at,previous_state,next_state").eq("experience", key.data.experience).or(`day.eq.${key.data.day},target_day.eq.${key.data.day}`).order("occurred_at"),
+  ]);
+  if (session.error || bookings.error || events.error) return { ok: false, error: "Não foi possível consultar o histórico." } as const;
+  return { ok: true, session: session.data, bookings: bookings.data, events: events.data } as const;
 }
 
 export async function savePizzaCapacity(day: unknown, value: unknown) {
@@ -186,7 +214,7 @@ export async function saveExperienceBooking(input: unknown, details: unknown) {
     return { ok: false, error: "Selecione um apartamento válido." } as const;
   }
   if (experience === "cinema" && customer !== "guest") return invalid;
-  if (experience === "wine" && !pax) return invalid;
+  if ((experience === "wine" || experience === "cinema") && !pax) return invalid;
   if (experience === "pizza" && (adults === undefined || children === undefined || adults + children === 0)) {
     return { ok: false, error: "Informe ao menos um adulto ou uma criança." } as const;
   }
@@ -208,7 +236,7 @@ export async function saveExperienceBooking(input: unknown, details: unknown) {
   if (experience === "pizza" && priceCents > 999999999) return invalid;
 
   if (experience !== "pizza") {
-    const { data, error } = await db.from("experience_sessions").select("day").match({ experience, day }).maybeSingle();
+    const { data, error } = await db.from("experience_sessions").select("day").match({ experience, day }).is("cancelled_at", null).maybeSingle();
     if (error || !data) return { ok: false, error: "Defina a experiência antes de cadastrar uma reserva." } as const;
   }
 
@@ -216,7 +244,7 @@ export async function saveExperienceBooking(input: unknown, details: unknown) {
     customer,
     apartment: customer === "guest" ? apartment : null,
     name,
-    pax: experience === "wine" ? pax : null,
+    pax: experience === "wine" || experience === "cinema" ? pax : null,
     adults: experience === "pizza" ? adults : null,
     children: experience === "pizza" ? children : null,
     notes: experience !== "cinema" ? notes || null : null,
@@ -237,6 +265,7 @@ export async function saveExperienceBooking(input: unknown, details: unknown) {
   const { data, error } = await mutation.select(key.data.experience === "pizza" ? pizzaColumns : key.data.experience === "wine" ? wineColumns : bookingColumns)
     .returns<ExperienceBooking[]>();
   if (error?.code === "23505") return conflict;
+  if (error?.code === "23514" && experience === "cinema") return { ok: false, error: "Inscrição recusada: verifique a capacidade e a situação da sessão." } as const;
   if (error) return { ok: false, error: "Não foi possível salvar a reserva." } as const;
   const [saved] = data;
   if (!saved) return conflict;
@@ -249,10 +278,12 @@ export async function deleteExperienceBooking(input: unknown, revision: unknown)
   const key = lineSchema.safeParse(input);
   const version = z.string().uuid().safeParse(revision);
   if (!key.success || !version.success) return invalid;
-  const { data, error } = await db.from("experience_bookings").delete()
-    .match({ ...key.data, revision: version.data }).select("line");
-  if (error) return { ok: false, error: "Não foi possível excluir a reserva." } as const;
-  if (!data.length) return conflict;
+  const { data, error } = await db.rpc("h5b_cancel_booking", {
+    kind: key.data.experience, booking_day: key.data.day,
+    booking_line: key.data.line, expected_revision: version.data,
+  });
+  if (error) return { ok: false, error: "Não foi possível cancelar a reserva." } as const;
+  if (!data) return conflict;
   return { ok: true } as const;
 }
 
@@ -282,5 +313,15 @@ export async function deleteExperience(input: unknown) {
   });
   if (error) return { ok: false, error: "Não foi possível apagar a experiência." } as const;
   if (!data) return { ok: false, error: "A experiência já foi removida ou mudou de data." } as const;
+  return { ok: true } as const;
+}
+
+export async function reopenExperience(input: unknown) {
+  const db = await receptionClient();
+  if (!db) return { ok: false, error: accessError } as const;
+  const key = keySchema.safeParse(input);
+  if (!key.success || key.data.experience === "cinema") return invalid;
+  const { data, error } = await db.rpc("h5b_reopen_experience", { kind: key.data.experience, session_day: key.data.day });
+  if (error || !data) return { ok: false, error: "Não foi possível reabrir a experiência; atualize a planilha." } as const;
   return { ok: true } as const;
 }

@@ -15,6 +15,7 @@ import {
   changeGuestReservation,
   createGuestReservation,
   getReservationDaySummary,
+  readGuestReservationForReconciliation,
 } from "@/app/actions/reservations";
 import {
   AlertDialog,
@@ -107,10 +108,18 @@ export function GuestBooking({
   const [submitting, setSubmitting] = useState(false);
   /** Trava imediata contra duplo toque (o estado `submitting` só muda na próxima renderização). */
   const submittingRef = useRef(false);
+  const pendingReservationIdRef = useRef("");
+  const bookingMountedRef = useRef(true);
   /** Depois de reservar/trocar o hóspede vai para a página inicial; mantém os botões travados até lá. */
   const redirectingRef = useRef(false);
 
   const router = useRouter();
+
+  useEffect(() => {
+    bookingMountedRef.current = true;
+    return () => { bookingMountedRef.current = false; };
+  }, []);
+
   const todayStr = useMemo(() => hotelCalendarDate(), []);
 
   const minDate = useMemo(() => fromYmd(todayStr), [todayStr]);
@@ -144,6 +153,7 @@ export function GuestBooking({
         );
         setApartmentBookedThisDay(r.ownApartmentBooked);
         setOwnSlot(r.ownSlot ? normalizeSlotStart(r.ownSlot) : null);
+        pendingReservationIdRef.current = r.ownReservationId ?? "";
       } catch {
         // Atualização em segundo plano que falhou: mantém o que já está na tela.
         if (!silent) {
@@ -152,7 +162,7 @@ export function GuestBooking({
           );
         }
       } finally {
-        if (req === slotsReqRef.current) setLoadingSlots(false);
+        if (bookingMountedRef.current && req === slotsReqRef.current) setLoadingSlots(false);
       }
     },
     [facility]
@@ -323,18 +333,19 @@ export function GuestBooking({
   }
 
   async function confirmChange() {
-    const slot = pendingChange?.slot;
+    const requestedSlot = pendingChange?.slot;
     setPendingChange(null);
     // Só o horário novo importa aqui: o servidor localiza e confere a reserva atual.
-    if (!slot || !selectedDate || submittingRef.current) return;
+    if (!requestedSlot || !selectedDate || submittingRef.current) return;
     const ymd = format(selectedDate, "yyyy-MM-dd");
+    const originalSlot = ownSlot;
     submittingRef.current = true;
     setSubmitting(true);
     try {
       const r = await changeGuestReservation({
         facility,
         reservationDate: ymd,
-        slotStart: slot,
+        slotStart: requestedSlot,
       });
       if (!r.ok) {
         toast.error(r.error);
@@ -343,9 +354,36 @@ export function GuestBooking({
       }
       goHomeAfterBooking("Reserva alterada!");
     } catch {
-      toast.error(
-        "Conexão interrompida. Nada foi alterado — tente de novo."
-      );
+      try {
+        const first = await readGuestReservationForReconciliation({
+          facility,
+          reservationDate: ymd,
+          reservationId: pendingReservationIdRef.current,
+          checkoutDate: guestCheckoutDate,
+        });
+        if (first.ok && first.slotStart === normalizeSlotStart(requestedSlot)) {
+          goHomeAfterBooking("Reserva alterada!");
+          return;
+        }
+        if (!first.ok || first.slotStart !== originalSlot) {
+          toast.error("Não foi possível confirmar a alteração. Confira sua reserva em Suas reservas antes de tentar novamente.");
+          return;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+        const second = await readGuestReservationForReconciliation({
+          facility,
+          reservationDate: ymd,
+          reservationId: pendingReservationIdRef.current,
+          checkoutDate: guestCheckoutDate,
+        });
+        if (second.ok && second.slotStart === normalizeSlotStart(requestedSlot)) {
+          goHomeAfterBooking("Reserva alterada!");
+        } else {
+          toast.error("Não foi possível confirmar a alteração. Confira sua reserva em Suas reservas antes de tentar novamente.");
+        }
+      } catch {
+        toast.error("Não foi possível confirmar a alteração. Confira sua reserva em Suas reservas antes de tentar novamente.");
+      }
     } finally {
       if (!redirectingRef.current) {
         submittingRef.current = false;

@@ -15,7 +15,7 @@ export function formatPizzaPrice(cents: number) {
 }
 
 export type Experience = keyof typeof experiences;
-export type ExperienceSession = { title: string; start_time: string };
+export type ExperienceSession = { title: string; start_time: string; capacity?: number };
 export type ExperienceBooking = {
   line: number;
   revision: string;

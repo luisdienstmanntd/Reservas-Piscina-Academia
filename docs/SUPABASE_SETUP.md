@@ -27,7 +27,7 @@ A tabela **`reservations`** inclui (entre outras): unicidades por `facility` + d
 Na raiz existe **`.env.template`** (só nomes das variáveis, sem segredos, versionado no Git) como referência. Crie **`.env.local`**, copie a estrutura e preencha:
 
 ```env
-NEXT_PUBLIC_SUPABASE_URL=https://xxxx.supabase.co
+NEXT_PUBLIC_SUPABASE_URL=https://PROJECT_REF.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJ...
 SUPABASE_SERVICE_ROLE_KEY=eyJ...
 RECEPTION_PASSWORD=sua-senha-recepcao

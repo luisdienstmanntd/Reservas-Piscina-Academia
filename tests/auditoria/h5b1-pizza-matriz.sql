@@ -1,0 +1,21 @@
+begin;
+do $$ declare result boolean; begin
+ if public.delete_experience('pizza','2098-09-01') then raise exception 'empty day canceled'; end if;
+ insert into public.experience_bookings(experience,day,line,customer,name,adults,children) values('pizza','2098-09-02',1,'external','One',1,0);
+ if not public.delete_experience('pizza','2098-09-02') then raise exception 'single cancel failed'; end if;
+ if not public.delete_experience('pizza','2098-09-02') then raise exception 'repeat failed'; end if;
+ if not public.h5b_reopen_experience('pizza','2098-09-02') then raise exception 'reopen failed'; end if;
+ if exists(select 1 from public.experience_bookings where experience='pizza' and day='2098-09-02' and cancelled_at is null) then raise exception 'reactivated'; end if;
+ insert into public.experience_bookings(experience,day,line,customer,name,adults,children) values('pizza','2098-09-02',1,'external','New',2,0);
+ if not public.delete_experience('pizza','2098-09-02') then raise exception 'second cancel failed'; end if;
+ if (select count(*) from public.experience_bookings where experience='pizza' and day='2098-09-02' and cancelled_at is not null)<>2 then raise exception 'history not preserved'; end if;
+ if (select count(*) from public.h5b_experience_events where experience='pizza' and day='2098-09-02')<>3 then raise exception 'event history missing'; end if;
+ if exists(select 1 from public.experience_sessions where experience='pizza' and day='2098-09-02') then raise exception 'fake session'; end if;
+ insert into public.experience_sessions(experience,day,title,start_time) values('pizza','2098-09-03','Pizza','19:00');
+ if not public.delete_experience('pizza','2098-09-03') then raise exception 'empty session failed'; end if;
+ insert into public.experience_sessions(experience,day,title,start_time) values('pizza','2098-09-04','Pizza','19:00');
+ insert into public.experience_bookings(experience,day,line,customer,name,adults,children) values('pizza','2098-09-04',1,'external','Group',2,0),('pizza','2098-09-04',2,'external','Group2',1,0);
+ if not public.delete_experience('pizza','2098-09-04') then raise exception 'session cancel failed'; end if;
+ if exists(select 1 from public.experience_bookings where experience='pizza' and day='2098-09-04' and cancelled_at is null) then raise exception 'active remains'; end if;
+end $$;
+rollback;
