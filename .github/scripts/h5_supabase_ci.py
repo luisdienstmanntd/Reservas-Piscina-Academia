@@ -22,11 +22,25 @@ def mark(step):
     STEP = step
 
 
+def safe_error(stderr):
+    for line in stderr.decode("utf-8", "replace").splitlines():
+        match = re.search(r"\b(?:ERROR|FATAL):\s*(.*)", line)
+        if match:
+            message = match.group(1)
+            message = re.sub(
+                r"(?i)\b(password|token|secret|service_role_key)\b(?:\s*[:=]\s*|\s+)\S+",
+                r"\1=[redacted]", message)
+            return message[:240]
+    return ""
+
+
 def run(args, *, cwd=None, data=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("SUPABASE_")}
     result = subprocess.run(args, cwd=cwd, input=data, capture_output=True, env=env)
     if result.returncode:
-        raise RuntimeError(f"{STEP} retornou código {result.returncode}")
+        detail = safe_error(result.stderr)
+        suffix = "; " + detail if detail else ""
+        raise RuntimeError(f"{STEP} retornou código {result.returncode}{suffix}")
     return result.stdout
 
 
@@ -154,7 +168,9 @@ def main():
             mark("backup sintético de papéis")
             globals_sql = run(["docker", "exec", db, "pg_dumpall", "-U", "postgres",
                                "--globals-only", "--no-role-passwords"])
-            globals_sql = re.sub(rb"(?m)^CREATE ROLE postgres;\r?\n", b"", globals_sql)
+            globals_sql = re.sub(
+                rb'(?im)^CREATE ROLE (?:"postgres"|postgres)[^;\r\n]*;[ \t]*\r?\n',
+                b"", globals_sql)
             mark("backup sintético da base")
             dump = run(["docker", "exec", db, "pg_dump", "-U", "postgres", "-Fc", "postgres"])
             mark("inicialização do cluster de restauração")
