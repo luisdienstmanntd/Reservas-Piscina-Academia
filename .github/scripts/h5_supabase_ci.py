@@ -228,6 +228,38 @@ def main():
                           "-x", "storage.vector_indexes")
             history_schema = backup("history_schema", "--schema", "supabase_migrations")
             history = backup("history", "--schema", "supabase_migrations", "--data-only", "--use-copy")
+            # Preserve cron data and sequences omitted by the general CLI export.
+            mark("backup complementar do cron")
+            cron = run(["docker", "exec", db, "pg_dump", "-U", "postgres",
+                        "--data-only", "--schema=cron", "postgres"])
+            if re.search(rb'(?m)^COPY "?cron"?\.', data):
+                cron = b""
+            # Fresh Supabase projects apply default grants when creating public objects.
+            # Reconstruct the three API roles' explicit ACLs from the source catalog.
+            mark("backup dos privilégios de API")
+            acl_query = """
+                with objects as (
+                  select case when relkind='S' then 'SEQUENCE ' else 'TABLE ' end ||
+                    format('public.%I', relname) as obj, relacl as acl
+                  from pg_class where relnamespace='public'::regnamespace
+                    and relkind in ('r','p','v','m','S') and relowner='postgres'::regrole
+                  union all
+                  select 'FUNCTION public.' || quote_ident(proname) || '(' ||
+                    pg_get_function_identity_arguments(oid) || ')', proacl
+                  from pg_proc where pronamespace='public'::regnamespace
+                    and prokind='f' and proowner='postgres'::regrole
+                ), commands as (
+                  select obj, 1 as phase, format('REVOKE ALL ON %s FROM anon, authenticated, service_role;', obj) as stmt
+                  from objects
+                  union all
+                  select obj, 2, format('GRANT %s ON %s TO %I%s;', privilege_type, obj, rolname,
+                    case when is_grantable then ' WITH GRANT OPTION' else '' end)
+                  from objects cross join lateral aclexplode(acl)
+                  join pg_roles on oid=grantee
+                  where rolname in ('anon','authenticated','service_role')
+                ) select stmt from commands order by obj, phase, stmt;
+            """
+            api_acl = sql(db, acl_query).encode()
             mark("inventário de origem")
             before = snapshot()
             mark("novo Supabase local sem migrations da aplicação")
@@ -238,11 +270,13 @@ def main():
             if sql(db, "select to_regclass('public.experience_sessions') is null;") != "t":
                 raise RuntimeError("Destino não está vazio")
             mark("psql transacional local")
-            script = b"\n".join([roles, schema, b"SET session_replication_role = replica;", data, history_schema, history])
+            script = b"\n".join([roles, schema, api_acl, b"SET session_replication_role = replica;", data, cron, history_schema, history])
             run(["docker", "exec", "-i", db, "psql", "-X", "-U", "postgres", "-d", "postgres",
                  "--single-transaction", "-v", "ON_ERROR_STOP=1", "-f", "-"], data=script)
             mark("comparação integral pós-restauração")
             after = snapshot()
+            if sql(db, acl_query).encode() != api_acl:
+                raise RuntimeError("Privilégios de API divergentes no catálogo")
             errors = []
             for key in sorted(before.keys() | after.keys(), key=str):
                 if before.get(key) == after.get(key):
@@ -250,13 +284,13 @@ def main():
                 if isinstance(key, tuple):
                     # Only object metadata from pg_dump headers. Never emit rows or SQL.
                     label = key[0] + " " + key[1].decode("utf8", "replace").split("; Owner:")[0]
-                    errors.append(label[:100])
+                    errors.append(label[:180])
                 else:
                     errors.insert(0, key)
             if sql(db, "select count(*) from public.experience_sessions where day='2099-01-01';") != "1":
                 errors.insert(0, "fixture")
             if errors:
-                for item in errors[:30]:
+                for item in errors:
                     print("H5 diff", item, flush=True)
                 raise RuntimeError(f"{len(errors)} divergências após restauração")
             print("H5: 32 migrations, 8 regressões SQL, Auth/API, cron e restauração do banco aprovados.")
