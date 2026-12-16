@@ -275,8 +275,9 @@ def main():
                     run(["docker", "exec", "-i", restore, "psql", "-X", "-h", "/tmp", "-U", "postgres",
                          "-d", "postgres", "-v", "ON_ERROR_STOP=1", "--echo-errors"],
                         data=bytes(role_grants))
+                # initdb supplies the empty public schema; retain it because the
+                # portable dump contains application objects but not its bootstrap DDL.
                 mark("preparação do schema público descartável")
-                sql(restore, "drop schema if exists public cascade;")
                 mark("restauração da base, ACLs e objetos")
                 run(["docker", "exec", "-i", restore, "pg_restore", "-h", "/tmp", "-U", "postgres",
                      "-d", "postgres", "--exit-on-error"], data=dump)
